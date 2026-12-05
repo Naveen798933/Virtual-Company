@@ -101,6 +101,11 @@ Tech Stack Constraints:
 - Testing: import { test, describe } from 'node:test'; import assert from 'node:assert/strict';
 - Frontend: Single-page application HTML5 with rich glassmorphism CSS and responsive layout.
 - All exported functions in src/api.js MUST be thoroughly tested in tests/api.test.js with 100% passing assertions under "node --test".
+- Coding Accuracy Rules:
+  * Every function imported in tests/api.test.js MUST be explicitly exported with the exact same name in src/api.js.
+  * Never use external npm packages; use only Node.js built-in modules (node:sqlite, node:crypto, node:test, node:assert/strict).
+  * Validate all inputs and throw clear Error messages on invalid/missing fields.
+  * Ensure public/index.html has working interactive UI controls and links style.css cleanly.
 - Domain concepts:
   * For PLACEMENT domain: implement student profiles, recruitment drives, eligibility checks (CGPA/branch), applications, and interview stages.
   * For LIBRARY domain: implement book catalog, ISBN, member records, loan checkouts, return dates, and overdue fine calculations.
@@ -128,9 +133,9 @@ ${reqPromptList || 'Build a complete, domain-specific application matching the t
       role: 'ARCHITECT',
       systemPrompt,
       userMessage,
-      temperature: 0.2,
+      temperature: 0.15,
       timeoutMs: 60000,
-      maxOutputTokens: 8192
+      maxOutputTokens: 16384
     });
 
     const parsed = this._parseSynthesizedOutput(response.text);

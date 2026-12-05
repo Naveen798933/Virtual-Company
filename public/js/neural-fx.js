@@ -172,6 +172,7 @@
   // 3. 3D Cursor-Tracking Tilt on Agent & Metric Cards
   function init3DTilt() {
     document.addEventListener('mousemove', (e) => {
+      if (!(e.target instanceof Element)) return;
       const card = e.target.closest('.agent-card, .metric-card');
       if (!card) return;
       const rect = card.getBoundingClientRect();
