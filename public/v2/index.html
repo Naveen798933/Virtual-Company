@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pulse 2.0 — Autonomous AI Software Enterprise IDE</title>
   <link rel="stylesheet" href="/v2/style.css" />
+  <link rel="stylesheet" href="/css/v3-fx.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -40,6 +41,12 @@
         <span class="pulse-dot online"></span>
         <span id="connection-status-text">Gateway Online</span>
       </div>
+      <a href="/" class="v3-ide-pill" title="Return to Virtual Office">
+        <span>🏢 Virtual Office</span>
+      </a>
+      <button type="button" class="v3-ide-pill" onclick="window.openV3CommandPalette && window.openV3CommandPalette()" title="Command Palette (Cmd+K)">
+        <kbd class="v3-kbd">⌘K</kbd>
+      </button>
     </div>
   </header>
 
@@ -189,6 +196,7 @@
   </main>
 
   <script type="module" src="/v2/app.js"></script>
+  <script src="/js/neural-fx.js"></script>
 </body>
 </html>
 

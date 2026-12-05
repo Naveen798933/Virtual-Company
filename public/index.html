@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="/css/v3-fx.css">
 </head>
 <body class="theme-dark">
   <!-- Ambient background glow layers -->
@@ -57,6 +58,16 @@
           <button class="nav-item" data-view="tasks" id="nav-tasks">
             <span class="nav-icon">📋</span>
             <span class="nav-label">Task Board</span>
+          </button>
+          <a href="/v2/" class="v3-ide-pill" title="Open Pulse 2.0 Enterprise IDE">
+            <span>⚡ Pulse 2.0 IDE</span>
+            <svg class="v3-sparkline" viewBox="0 0 64 20" aria-hidden="true">
+              <path d="M2 14 L12 14 L18 5 L26 17 L34 8 L42 13 L50 4 L62 11" />
+            </svg>
+          </a>
+          <button type="button" class="v3-ide-pill" onclick="window.openV3CommandPalette && window.openV3CommandPalette()" title="Open Command Palette (Cmd+K)">
+            <span>⌘ Search</span>
+            <kbd class="v3-kbd">⌘K</kbd>
           </button>
           <button class="nav-item" data-view="team" id="nav-team">
             <span class="nav-icon">👥</span>
@@ -1340,5 +1351,6 @@
 
   <!-- Main JavaScript Controller -->
   <script src="app.js"></script>
+  <script src="/js/neural-fx.js"></script>
 </body>
 </html>
