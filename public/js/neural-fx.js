@@ -168,3 +168,42 @@
     initCommandPalette();
   }
 })();
+
+  // 3. 3D Cursor-Tracking Tilt on Agent & Metric Cards
+  function init3DTilt() {
+    document.addEventListener('mousemove', (e) => {
+      const card = e.target.closest('.agent-card, .metric-card');
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width - 0.5;
+      const y = (e.clientY - rect.top) / rect.height - 0.5;
+      card.style.transform = `perspective(900px) rotateX(${(-y * 5).toFixed(2)}deg) rotateY(${(x * 5).toFixed(2)}deg) translateY(-3px)`;
+    }, { passive: true });
+
+    document.addEventListener('mouseleave', (e) => {
+      const card = e.target.closest?.('.agent-card, .metric-card');
+      if (card) card.style.transform = '';
+    }, true);
+  }
+
+  // 4. Office Lighting Mode Switcher & Celebration Ripple
+  window.cycleV3OfficeLighting = function () {
+    const modes = ['', 'office-light-aurora', 'office-light-executive'];
+    const current = modes.findIndex((m) => m && document.body.classList.contains(m));
+    if (current > 0) document.body.classList.remove(modes[current]);
+    const next = modes[(current + 1) % modes.length];
+    if (next) document.body.classList.add(next);
+  };
+
+  window.triggerV3Celebration = function () {
+    const ring = document.createElement('div');
+    ring.className = 'v3-celebration-ring';
+    document.body.appendChild(ring);
+    setTimeout(() => ring.remove(), 950);
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init3DTilt);
+  } else {
+    init3DTilt();
+  }
