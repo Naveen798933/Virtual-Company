@@ -113,7 +113,7 @@ export class Orchestrator {
    * Execute a single pipeline stage with full LLM, DAG, budget, and git integration.
    */
   async executeStage(projectId, stageId, input = {}) {
-    const project = this.storage.getProject(projectId);
+    const project = await this.storage.getProject(projectId);
     if (!project) throw new Error(`Project ${projectId} not found`);
 
     const dag = this.getDAG(projectId);
@@ -344,7 +344,8 @@ export class Orchestrator {
   }
 
   async _requestDeploymentApproval(projectId, project, git) {
-    const existing = this.storage.listApprovals(projectId, 'PENDING')
+    const existingApprovals = await this.storage.listApprovals(projectId, 'PENDING');
+    const existing = (existingApprovals || [])
       .find(a => a.action_type === GatedActions.PRODUCTION_DEPLOYMENT);
     if (existing) return existing;
 
@@ -587,7 +588,7 @@ export class Orchestrator {
    * git commits, and production approval gate.
    */
   async buildProjectAutonomous(projectId, options = {}) {
-    const project = this.storage.getProject(projectId);
+    const project = await this.storage.getProject(projectId);
     if (!project) throw new Error(`Project ${projectId} not found`);
 
     // Reset or initialize control flags

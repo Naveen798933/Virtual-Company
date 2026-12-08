@@ -2419,7 +2419,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve('src/serve
   const srv = new VirtualHouseServer();
 
   process.on('uncaughtException', (err) => {
-    rootLogger.error('Uncaught exception in production server', { error: err?.message, stack: err?.stack });
+    rootLogger.error('Uncaught exception in production server; initiating controlled shutdown', { error: err?.message, stack: err?.stack });
+    srv.stop().finally(() => process.exit(1));
   });
 
   process.on('unhandledRejection', (reason) => {
