@@ -1335,6 +1335,76 @@ export class VirtualHouseServer {
         return;
       }
 
+      if (pathname.match(/^\/api\/jobs\/([^/]+)\/retry$/) && method === 'POST') {
+        const jobId = pathname.split('/')[3];
+        if (this.authEnabled) {
+          if (req.user?.role !== SystemRoles.ORG_ADMIN && req.user?.role !== SystemRoles.PLATFORM_ADMIN) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'ORG_ADMIN or PLATFORM_ADMIN role required to retry jobs' }));
+            return;
+          }
+        }
+
+        const job = await this.storage.getGenerationJob(jobId, null);
+        if (!job) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Job not found' }));
+          return;
+        }
+
+        if (this.authEnabled && req.user?.role !== SystemRoles.PLATFORM_ADMIN && job.tenant_id !== req.user?.tenantId) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Cross-tenant job retry forbidden' }));
+          return;
+        }
+
+        if (job.status === 'RUNNING') {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Job is already RUNNING' }));
+          return;
+        }
+
+        if ((job.retries_count || 0) >= (job.max_retries || 3)) {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Maximum retry limit reached' }));
+          return;
+        }
+
+        await this.storage.updateGenerationJob(jobId, {
+          status: 'QUEUED',
+          progressPct: 0,
+          progressStage: 'STAGE_QUEUED',
+          progressMessage: 'Job re-queued for recovery',
+          errorMessage: null
+        }, job.tenant_id);
+
+        if (this.asyncEnabled && this.queueManager) {
+          const q = this.queueManager.queues[QueueNames.PROJECT_GENERATION];
+          if (q) {
+            await q.add('generate-project', {
+              jobId: job.id,
+              projectId: job.project_id,
+              tenantId: job.tenant_id,
+              title: (job.instruction || '').split('\n')[0] || 'Recovered Project',
+              description: job.instruction || '',
+              fastMode: true
+            }, {
+              jobId: `${job.id}-retry-${Date.now()}`,
+              removeOnComplete: true,
+              removeOnFail: false
+            });
+          }
+        }
+
+        try {
+          this.storage.logAudit(job.project_id, 'SYSTEM', 'JOB_RETRY_REQUESTED', JSON.stringify({ jobId, requestedBy: req.user?.id }));
+        } catch (_) {}
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, retrying: true, jobId, projectId: job.project_id, status: 'QUEUED' }));
+        return;
+      }
+
       if ((pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/) || pathname.match(/^\/api\/projects\/([^/]+)\/cancel$/)) && method === 'POST') {
         const parts = pathname.split('/');
         const isJobCancel = parts[2] === 'jobs';
