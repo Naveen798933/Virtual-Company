@@ -573,7 +573,11 @@ export class VirtualHouseServer {
           status: 'OK',
           uptime: process.uptime(),
           timestamp: new Date().toISOString(),
-          asyncQueue: queueHealth
+          asyncQueue: queueHealth,
+          memory: {
+            rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+            heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024)
+          }
         }));
         return;
       }

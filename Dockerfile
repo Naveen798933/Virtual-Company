@@ -34,4 +34,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD node -e 'fetch("http://127.0.0.1:3000/api/status").then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))'
 
-CMD ["node", "src/server/server.js"]
+CMD ["node", "--max-old-space-size=384", "src/server/server.js"]
