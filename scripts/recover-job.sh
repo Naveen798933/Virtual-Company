@@ -48,7 +48,7 @@ for i in $(seq 1 30); do
   sleep 2
   JOB_BODY=$(curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/api/jobs/$JOB_ID")
   STATUS=$(echo "$JOB_BODY" | node -e 'try{const d=JSON.parse(require("fs").readFileSync(0,"utf8")); const j=d.job||d; console.log(j.status||"UNKNOWN");}catch{console.log("PARSE_ERR");}')
-  PROGRESS=$(echo "$JOB_BODY" | node -e 'try{const d=JSON.parse(require("fs").readFileSync(0,"utf8")); const j=d.job||d; console.log(j.progress_pct??j.progress??"n/a");}catch{console.log("n/a");}')
+  PROGRESS=$(echo "$JOB_BODY" | node -e 'try{const d=JSON.parse(require("fs").readFileSync(0,"utf8")); const j=d.job||d; console.log(j.progressPct??j.progress_pct??j.progress??"n/a");}catch{console.log("n/a");}')
   echo "  Poll $i: status=$STATUS progress=$PROGRESS%"
   if [ "$STATUS" = "COMPLETED" ] || [ "$STATUS" = "FAILED" ]; then
     echo "Final Job Payload: $JOB_BODY"
