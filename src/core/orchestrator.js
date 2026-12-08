@@ -964,6 +964,7 @@ export class Orchestrator {
       });
 
       // Persist all generated source files to PostgreSQL generated_artifacts
+      let persistedArtifactCount = 0;
       if (typeof this.storage.saveArtifactRecord === 'function') {
         for (const relPath of allFiles) {
           if (relPath.includes('node_modules/') || relPath.startsWith('.git/') || path.basename(relPath).startsWith('.env')) {
@@ -981,9 +982,13 @@ export class Orchestrator {
               storageKey: `${project.tenant_id || 'tenant-default'}/${projectId}/${relPath}`,
               retentionPolicy: 'PROJECT_LIFETIME'
             });
+            persistedArtifactCount++;
           } catch (artErr) {
             console.error(`[Orchestrator] Failed to persist artifact ${relPath}:`, artErr.message);
           }
+        }
+        if (persistedArtifactCount === 0) {
+          throw new Error(`Artifact persistence gate failed for ${projectId}: 0 artifacts persisted to database.`);
         }
       }
 
