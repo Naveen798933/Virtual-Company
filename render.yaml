@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: virtual-company-control-center
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node src/server/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_ADAPTER
+        value: postgres
+      - key: POSTGRES_SSL
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: VERCEL_TOKEN
+        sync: false
+      - key: REDIS_URL
+        sync: false
