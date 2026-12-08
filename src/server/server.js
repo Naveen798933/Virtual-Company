@@ -64,8 +64,8 @@ export const OFFICE_EMPLOYEES = [
 
 export class VirtualHouseServer {
   constructor(options = {}) {
-    this.port = options.port !== undefined ? options.port : 3000;
-    this.host = options.host || '127.0.0.1';
+    this.port = options.port !== undefined ? options.port : Number(process.env.PORT || 3000);
+    this.host = options.host || process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 
     // Init Core Services
     const dbDir = path.resolve('data');

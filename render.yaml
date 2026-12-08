@@ -9,6 +9,16 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: HOST
+        value: "0.0.0.0"
+      - key: AUTH_ENABLED
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ARTIFACT_SIGNING_SECRET
+        generateValue: true
+      - key: MASTER_ENCRYPTION_KEY
+        generateValue: true
       - key: DATABASE_ADAPTER
         value: postgres
       - key: POSTGRES_SSL

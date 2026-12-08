@@ -15,7 +15,7 @@ RUN apk add --no-cache bash git
 COPY package*.json ./
 
 # Install production dependencies
-RUN npm install --production --ignore-scripts || true
+RUN npm install --omit=dev --ignore-scripts
 
 # Copy application source code
 COPY src ./src
