@@ -67,6 +67,16 @@ export class StorageEngine {
     }
   }
 
+  /**
+   * Execute parameterized query (delegates to PostgresStorageAdapter in PostgreSQL mode)
+   */
+  async query(text, params = []) {
+    if (this.isPostgres && this.pg) {
+      return this.pg.query(text, params);
+    }
+    throw new Error('StorageEngine.query() is only supported in PostgreSQL mode; use SQLite prepared statements in SQLite mode.');
+  }
+
   initSchema() {
     if (this.isPostgres) return;
     this.db.exec(`
