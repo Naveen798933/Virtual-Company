@@ -574,6 +574,7 @@ export class VirtualHouseServer {
           uptime: process.uptime(),
           timestamp: new Date().toISOString(),
           asyncQueue: queueHealth,
+          commit: process.env.RENDER_GIT_COMMIT || 'local',
           memory: {
             rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
             heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024)

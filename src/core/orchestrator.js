@@ -680,7 +680,9 @@ export class Orchestrator {
             });
             tasks.push(created);
             diagnosticRecord.agentTasks.push({ id: t.id, title: t.title, role: t.role, stage: t.stage });
-          } catch (_) {}
+          } catch (artErr) {
+            console.error(`[Orchestrator] Failed to persist artifact ${relPath}:`, artErr.message);
+          }
         }
       }
 
@@ -968,7 +970,7 @@ export class Orchestrator {
             continue;
           }
           try {
-            const fileContent = this.sandbox.readFile(projectId, relPath);
+            const fileContent = fs.readFileSync(path.join(this.sandbox.getProjectWorkspace(projectId), relPath), 'utf8');
             await this.storage.saveArtifactRecord({
               tenantId: project.tenant_id || 'tenant-default',
               projectId,
@@ -979,7 +981,9 @@ export class Orchestrator {
               storageKey: `${project.tenant_id || 'tenant-default'}/${projectId}/${relPath}`,
               retentionPolicy: 'PROJECT_LIFETIME'
             });
-          } catch (_) {}
+          } catch (artErr) {
+            console.error(`[Orchestrator] Failed to persist artifact ${relPath}:`, artErr.message);
+          }
         }
       }
 
