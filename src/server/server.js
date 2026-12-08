@@ -2340,6 +2340,6 @@ export class VirtualHouseServer {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve('src/server/server.js')) {
-  const srv = new VirtualHouseServer({ port: 3000 });
+  const srv = new VirtualHouseServer();
   srv.start();
 }
