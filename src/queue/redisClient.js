@@ -31,7 +31,7 @@ export function getRedisConfig(options = {}) {
   if (url) {
     return {
       url,
-      tls: url.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
+      tls: url.startsWith('rediss://') ? { rejectUnauthorized: true } : undefined,
       maxRetriesPerRequest: null,
       enableReadyCheck: true,
       lazyConnect: false,
