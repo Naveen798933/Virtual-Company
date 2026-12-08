@@ -98,10 +98,12 @@ export class VercelDeploymentProvider extends DeploymentProvider {
       'Content-Type': 'application/json'
     };
 
+    const files = this._collectFiles(projectDir);
     const target = environment === 'production' ? 'production' : 'preview';
     const payload = {
       name: `pulse-${projectId.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`,
       target,
+      files,
       projectSettings: {
         framework: null
       }
@@ -120,7 +122,9 @@ export class VercelDeploymentProvider extends DeploymentProvider {
     const data = safeJsonParse(res.body, 'Vercel deployment');
     return {
       deploymentId: data.id,
+      providerDeploymentId: data.id,
       url: `https://${data.url}`,
+      state: data.readyState || 'QUEUED',
       providerDetails: {
         provider: 'vercel',
         id: data.id,
@@ -198,3 +202,24 @@ export class VercelDeploymentProvider extends DeploymentProvider {
     return { success: res.statusCode < 400 };
   }
 }
+
+// Helper attached to prototype for collecting deployable files safely
+VercelDeploymentProvider.prototype._collectFiles = function (dir, baseDir = dir) {
+  if (!dir || !fs.existsSync(dir)) return [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  let results = [];
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name.startsWith('.env')) continue;
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results = results.concat(this._collectFiles(fullPath, baseDir));
+    } else if (entry.isFile()) {
+      const relPath = path.relative(baseDir, fullPath).replace(/\\/g, '/');
+      results.push({
+        file: relPath,
+        data: fs.readFileSync(fullPath, 'utf8')
+      });
+    }
+  }
+  return results;
+};
