@@ -112,7 +112,7 @@ export class PostgresStorageAdapter {
     try {
       await client.query('BEGIN');
       if (tenantId) {
-        await client.query(`SET LOCAL app.current_tenant_id = $1`, [tenantId]);
+        await client.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [tenantId]);
       }
       const result = await callback(client);
       await client.query('COMMIT');

@@ -46,7 +46,7 @@ function createTestPgPool() {
         }
 
         // Intercept session setting for app.current_tenant_id (RLS context)
-        if (trimmed.startsWith('SET') && sql.includes('app.current_tenant_id')) {
+        if ((trimmed.startsWith('SET') || trimmed.includes('SET_CONFIG')) && sql.includes('app.current_tenant_id')) {
           if (params.length > 0) {
             sessionTenantId = params[0];
           } else {
