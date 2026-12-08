@@ -159,7 +159,9 @@ export class VirtualHouseServer {
     // Asynchronous BullMQ & Redis Queue Architecture
     this.asyncEnabled = options.asyncEnabled !== undefined
       ? options.asyncEnabled
-      : (process.env.ASYNC_GENERATION_ENABLED === 'true' || Boolean(options.queueManager));
+      : (process.env.ASYNC_GENERATION_ENABLED === 'true' ||
+         (Boolean(process.env.REDIS_URL) && process.env.ASYNC_GENERATION_ENABLED !== 'false') ||
+         Boolean(options.queueManager));
     this.embeddedRedis = options.embeddedRedis || null;
     this.queueManager = options.queueManager || (this.asyncEnabled ? new QueueManager({
       storage: this.storage,
