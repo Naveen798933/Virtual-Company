@@ -2417,5 +2417,24 @@ export class VirtualHouseServer {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve('src/server/server.js')) {
   const srv = new VirtualHouseServer();
+
+  process.on('uncaughtException', (err) => {
+    rootLogger.error('Uncaught exception in production server', { error: err?.message, stack: err?.stack });
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    rootLogger.error('Unhandled promise rejection in production server', {
+      error: reason instanceof Error ? reason.message : String(reason),
+      stack: reason instanceof Error ? reason.stack : undefined
+    });
+  });
+
+  const gracefulShutdown = (signal) => {
+    rootLogger.info(`Received ${signal}, shutting down gracefully...`);
+    srv.stop().then(() => process.exit(0)).catch(() => process.exit(1));
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
   srv.start();
 }
