@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "https://virtual-company-backend.onrender.com/api/$1"
+    }
+  ]
+}
