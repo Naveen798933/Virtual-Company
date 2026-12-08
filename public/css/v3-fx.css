@@ -250,3 +250,77 @@ body.office-light-executive .ambient-glow {
   0% { opacity: 0.9; transform: translate(-50%, -50%) scale(1); }
   100% { opacity: 0; transform: translate(-50%, -50%) scale(45); }
 }
+
+/* ── V3.2 Agent Inspector Drawer & Voice Dictation ───────────────────────── */
+.v3-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9995;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.v3-drawer-overlay.hidden {
+  display: none;
+}
+
+.v3-drawer {
+  width: min(380px, 92vw);
+  height: 100vh;
+  background: rgba(15, 23, 42, 0.94);
+  border-left: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: -20px 0 50px rgba(0, 0, 0, 0.6);
+  animation: v3-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes v3-slide-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+.v3-drawer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  padding-bottom: 12px;
+}
+
+.v3-drawer-close {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  border-radius: 8px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.v3-drawer-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  color: #cbd5e1;
+}
+
+.v3-drawer-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(2, 6, 23, 0.7);
+  color: #f8fafc;
+  font-family: inherit;
+}
+
+.v3-voice-active {
+  border-color: #f43f5e !important;
+  box-shadow: 0 0 18px rgba(244, 63, 94, 0.45) !important;
+}

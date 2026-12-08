@@ -208,3 +208,93 @@
   } else {
     init3DTilt();
   }
+
+  // 5. Live Agent Inspector Drawer & Voice-to-Build Dictation
+  function initAgentDrawerAndVoice() {
+    if (document.getElementById('v3-agent-drawer')) return;
+
+    const drawerOverlay = document.createElement('div');
+    drawerOverlay.id = 'v3-agent-drawer';
+    drawerOverlay.className = 'v3-drawer-overlay hidden';
+    drawerOverlay.innerHTML = `
+      <div class="v3-drawer" role="dialog" aria-label="Agent Inspector">
+        <div class="v3-drawer-header">
+          <div>
+            <div id="v3-drawer-name" style="font-weight:700;font-size:16px;color:#f8fafc;">Agent</div>
+            <div id="v3-drawer-role" style="font-size:12px;color:#38bdf8;">Role</div>
+          </div>
+          <button type="button" class="v3-drawer-close" id="v3-drawer-close">✕</button>
+        </div>
+        <div class="v3-drawer-body">
+          <div id="v3-drawer-status" style="padding:10px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.2);"></div>
+          <label for="v3-drawer-cmd" style="font-weight:600;color:#e2e8f0;">Direct Instruction</label>
+          <input id="v3-drawer-cmd" class="v3-drawer-input" type="text" placeholder="Assign a task to this agent..." />
+          <button type="button" id="v3-drawer-send" class="v3-ide-pill" style="justify-content:center;">⚡ Dispatch to Agent</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(drawerOverlay);
+
+    const closeBtn = document.getElementById('v3-drawer-close');
+    const sendBtn = document.getElementById('v3-drawer-send');
+    const cmdInput = document.getElementById('v3-drawer-cmd');
+
+    closeBtn.addEventListener('click', () => drawerOverlay.classList.add('hidden'));
+    drawerOverlay.addEventListener('click', (e) => {
+      if (e.target === drawerOverlay) drawerOverlay.classList.add('hidden');
+    });
+
+    sendBtn.addEventListener('click', () => {
+      const text = cmdInput.value.trim();
+      if (!text) return;
+      const mainCmd = document.getElementById('office-command-input');
+      if (mainCmd) {
+        const agentName = document.getElementById('v3-drawer-name').textContent;
+        mainCmd.value = `Ask ${agentName}: ${text}`;
+        mainCmd.focus();
+      }
+      cmdInput.value = '';
+      drawerOverlay.classList.add('hidden');
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!(e.target instanceof Element)) return;
+      const card = e.target.closest('.agent-card');
+      if (!card) return;
+      const name = card.querySelector('.agent-name, h4, strong')?.textContent?.trim() || 'AI Engineer';
+      const role = card.querySelector('.agent-role, .role-badge')?.textContent?.trim() || 'Autonomous Agent';
+      const task = card.querySelector('.agent-task, p')?.textContent?.trim() || 'Ready for assignment';
+      document.getElementById('v3-drawer-name').textContent = name;
+      document.getElementById('v3-drawer-role').textContent = role;
+      document.getElementById('v3-drawer-status').textContent = `Current Focus: ${task}`;
+      drawerOverlay.classList.remove('hidden');
+    });
+
+    // Voice-to-Build helper
+    window.startV3VoiceDictation = function (btnEl) {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        alert('Voice dictation requires a browser with Web Speech API support (Chrome/Edge).');
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = 'en-US';
+      if (btnEl) btnEl.classList.add('v3-voice-active');
+      rec.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        const target = document.getElementById('office-command-input') || document.getElementById('idea-prompt-text');
+        if (target) {
+          target.value = transcript;
+          target.focus();
+        }
+      };
+      rec.onend = () => { if (btnEl) btnEl.classList.remove('v3-voice-active'); };
+      rec.start();
+    };
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAgentDrawerAndVoice);
+  } else {
+    initAgentDrawerAndVoice();
+  }
