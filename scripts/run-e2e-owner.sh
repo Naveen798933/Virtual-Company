@@ -62,8 +62,8 @@ echo "⏳ Polling BullMQ job $JOB_ID..."
 for i in $(seq 1 30); do
   sleep 2
   JOB_BODY=$(curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/api/jobs/$JOB_ID")
-  STATUS=$(echo "$JOB_BODY" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.status || "UNKNOWN");')
-  PROGRESS=$(echo "$JOB_BODY" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.progress ?? "n/a");')
+  STATUS=$(echo "$JOB_BODY" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); const j=d.job||d; console.log(j.status || "UNKNOWN");')
+  PROGRESS=$(echo "$JOB_BODY" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); const j=d.job||d; console.log(j.progress_pct ?? j.progress ?? "n/a");')
   echo "  Poll $i: status=$STATUS progress=$PROGRESS"
   if [ "$STATUS" = "COMPLETED" ] || [ "$STATUS" = "FAILED" ]; then
     echo "Final Job Payload: $JOB_BODY"

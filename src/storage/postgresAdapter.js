@@ -575,7 +575,7 @@ export class PostgresStorageAdapter {
     let sql = `
       UPDATE generation_jobs
       SET status = $1, tokens_used = $2, error_message = $3, completed_at = $4, updated_at = $4,
-          progress_pct = CASE WHEN $1 = 'COMPLETED' THEN 100 ELSE progress_pct END,
+          progress_pct = CASE WHEN $1::text = 'COMPLETED' THEN 100 ELSE progress_pct END,
           result_payload = $5
       WHERE id = $6
     `;
