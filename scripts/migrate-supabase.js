@@ -26,7 +26,7 @@ async function run() {
   if (!connStr || connStr.includes('[YOUR-PASSWORD]')) {
     console.error('❌ Error: DATABASE_URL is not set or still contains [YOUR-PASSWORD].');
     console.error('Please configure your database password in .env or provide DATABASE_URL.');
-    console.error('Example: DATABASE_URL="postgresql://postgres:<password>@db.lzzmwtwnhijexjgoibic.supabase.co:5432/postgres" node scripts/migrate-supabase.js');
+    console.error('Example: DATABASE_URL="postgresql://postgres:<password>@db.taqurdxcldvhhvsseaqc.supabase.co:5432/postgres" node scripts/migrate-supabase.js');
     process.exit(1);
   }
 

@@ -25,7 +25,7 @@
     "test:resilience": "./bin/node --test tests/llm_resilience_and_recovery.test.js",
     "test:zip": "./bin/node --test tests/zip_export_and_containerization.test.js",
     "db:migrate:supabase": "./bin/node scripts/migrate-supabase.js",
-    "supabase:link": "supabase link --project-ref lzzmwtwnhijexjgoibic",
+    "supabase:link": "supabase link --project-ref taqurdxcldvhhvsseaqc",
     "supabase:push": "supabase db push",
     "server": "./bin/node src/server/server.js",
     "dev": "./bin/node src/server/server.js",
