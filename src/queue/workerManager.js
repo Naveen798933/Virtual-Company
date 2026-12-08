@@ -64,48 +64,41 @@ export class WorkerManager {
   }
 
   _initWorkers() {
+    const workerOpts = {
+      connection: this.connectionOptions,
+      prefix: this.prefix,
+      concurrency: this.concurrency,
+      lockDuration: 120000,
+      stalledInterval: 60000,
+      maxStalledCount: 3
+    };
+
     // 1. Project Generation Worker
     this.workers[QueueNames.PROJECT_GENERATION] = new Worker(
       QueueNames.PROJECT_GENERATION,
       async (job) => this._processGenerationJob(job),
-      {
-        connection: this.connectionOptions,
-        prefix: this.prefix,
-        concurrency: this.concurrency
-      }
+      workerOpts
     );
 
     // 2. Code Validation Worker
     this.workers[QueueNames.CODE_VALIDATION] = new Worker(
       QueueNames.CODE_VALIDATION,
       async (job) => this._processValidationJob(job),
-      {
-        connection: this.connectionOptions,
-        prefix: this.prefix,
-        concurrency: this.concurrency
-      }
+      workerOpts
     );
 
     // 3. Testing Worker
     this.workers[QueueNames.TESTING] = new Worker(
       QueueNames.TESTING,
       async (job) => this._processTestingJob(job),
-      {
-        connection: this.connectionOptions,
-        prefix: this.prefix,
-        concurrency: this.concurrency
-      }
+      workerOpts
     );
 
     // 4. Deployment Worker
     this.workers[QueueNames.DEPLOYMENT] = new Worker(
       QueueNames.DEPLOYMENT,
       async (job) => this._processDeploymentJob(job),
-      {
-        connection: this.connectionOptions,
-        prefix: this.prefix,
-        concurrency: this.concurrency
-      }
+      workerOpts
     );
 
     this._bindWorkerEvents();
