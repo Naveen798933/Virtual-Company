@@ -961,6 +961,28 @@ export class Orchestrator {
         message: `Committed ${allFiles.length} files. Hash: ${commit.hash}`
       });
 
+      // Persist all generated source files to PostgreSQL generated_artifacts
+      if (typeof this.storage.saveArtifactRecord === 'function') {
+        for (const relPath of allFiles) {
+          if (relPath.includes('node_modules/') || relPath.startsWith('.git/') || path.basename(relPath).startsWith('.env')) {
+            continue;
+          }
+          try {
+            const fileContent = this.sandbox.readFile(projectId, relPath);
+            await this.storage.saveArtifactRecord({
+              tenantId: project.tenant_id || 'tenant-default',
+              projectId,
+              filePath: relPath,
+              fileType: 'CODE',
+              content: fileContent,
+              storageBackend: 'POSTGRES_DB',
+              storageKey: `${project.tenant_id || 'tenant-default'}/${projectId}/${relPath}`,
+              retentionPolicy: 'PROJECT_LIFETIME'
+            });
+          } catch (_) {}
+        }
+      }
+
       // Announce preview is ready
       this.eventBus.publish('preview.ready', {
         projectId,
