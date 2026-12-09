@@ -37,6 +37,7 @@ export class ApprovalManager {
    */
   requestApproval({
     projectId,
+    tenantId = 'tenant-default',
     taskId = null,
     actionType,
     payload = '',
@@ -55,6 +56,7 @@ export class ApprovalManager {
 
     return this.storage.createApproval({
       id,
+      tenantId,
       projectId,
       taskId,
       actionType,
@@ -68,8 +70,19 @@ export class ApprovalManager {
   /**
    * Check status of an approval request
    */
-  getApproval(approvalId) {
-    const approval = this.storage.getApproval(approvalId);
+  getApproval(approvalId, tenantId = null) {
+    if (this.storage.isPostgres) {
+      return this._getApprovalAsync(approvalId, tenantId);
+    }
+    const approval = this.storage.getApproval(approvalId, tenantId);
+    if (!approval) {
+      throw new Error(`Approval request "${approvalId}" not found`);
+    }
+    return approval;
+  }
+
+  async _getApprovalAsync(approvalId, tenantId = null) {
+    const approval = await this.storage.getApproval(approvalId, tenantId);
     if (!approval) {
       throw new Error(`Approval request "${approvalId}" not found`);
     }
@@ -79,19 +92,22 @@ export class ApprovalManager {
   /**
    * List pending approvals for a project
    */
-  listPending(projectId) {
-    return this.storage.listApprovals(projectId, 'PENDING');
+  listPending(projectId, tenantId = null) {
+    return this.storage.listApprovals(projectId, 'PENDING', tenantId);
   }
 
   /**
    * Human operator resolves an approval request
    */
-  resolveApproval(approvalId, { decision, operatorId = 'HUMAN_OPERATOR', notes = '' }) {
+  resolveApproval(approvalId, { decision, operatorId = 'HUMAN_OPERATOR', notes = '', tenantId = null }) {
     if (!['APPROVE', 'REJECT'].includes(decision)) {
       throw new Error(`Invalid decision "${decision}". Must be "APPROVE" or "REJECT".`);
     }
+    if (this.storage.isPostgres) {
+      return this._resolveApprovalAsync(approvalId, { decision, operatorId, notes, tenantId });
+    }
 
-    const approval = this.getApproval(approvalId);
+    const approval = this.getApproval(approvalId, tenantId);
     if (approval.status !== 'PENDING') {
       throw new Error(`Approval "${approvalId}" is already resolved as "${approval.status}".`);
     }
@@ -102,15 +118,23 @@ export class ApprovalManager {
       status: newStatus,
       resolvedBy: operatorId,
       notes
-    });
+    }, tenantId);
   }
 
-  /**
-   * Assert that an approval exists, is APPROVED, and matches expected action
-   */
-  assertApproved(approvalId, expectedActionType = null, options = {}) {
-    const approval = this.getApproval(approvalId);
+  async _resolveApprovalAsync(approvalId, { decision, operatorId = 'HUMAN_OPERATOR', notes = '', tenantId = null }) {
+    const approval = await this._getApprovalAsync(approvalId, tenantId);
+    if (approval.status !== 'PENDING') {
+      throw new Error(`Approval "${approvalId}" is already resolved as "${approval.status}".`);
+    }
+    const newStatus = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    return await this.storage.updateApproval(approvalId, {
+      status: newStatus,
+      resolvedBy: operatorId,
+      notes
+    }, tenantId);
+  }
 
+  _validateApprovalState(approval, approvalId, expectedActionType = null, options = {}) {
     if (expectedActionType && approval.action_type !== expectedActionType) {
       throw new ApprovalRequiredError(
         `Approval "${approvalId}" is for action "${approval.action_type}", expected "${expectedActionType}"`,
@@ -150,10 +174,26 @@ export class ApprovalManager {
   }
 
   /**
+   * Assert that an approval exists, is APPROVED, and matches expected action
+   */
+  assertApproved(approvalId, expectedActionType = null, options = {}) {
+    if (this.storage.isPostgres) {
+      return this._assertApprovedAsync(approvalId, expectedActionType, options);
+    }
+    const approval = this.getApproval(approvalId, options.tenantId || null);
+    return this._validateApprovalState(approval, approvalId, expectedActionType, options);
+  }
+
+  async _assertApprovedAsync(approvalId, expectedActionType = null, options = {}) {
+    const approval = await this._getApprovalAsync(approvalId, options.tenantId || null);
+    return this._validateApprovalState(approval, approvalId, expectedActionType, options);
+  }
+
+  /**
    * Execute protected action function ONLY IF approved
    */
   async executeIfApproved(approvalId, expectedActionType, actionFn) {
-    this.assertApproved(approvalId, expectedActionType);
+    await this.assertApproved(approvalId, expectedActionType);
     return await actionFn();
   }
 }

@@ -76,14 +76,18 @@ export class EventBus extends EventEmitter {
     // Persist to audit log if storage available
     if (this.storage && payload.projectId) {
       try {
-        this.storage.logAuditEvent(
+        const res = this.storage.logAuditEvent(
           payload.projectId,
           payload.agentRole || 'BUS',
           eventType,
           typeof payload.message === 'string'
             ? payload.message
-            : JSON.stringify(payload).slice(0, 512)
+            : JSON.stringify(payload).slice(0, 512),
+          payload.tenantId || 'tenant-default'
         );
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
       } catch (_) {}
     }
 

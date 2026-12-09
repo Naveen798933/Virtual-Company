@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { SSRFGuard, DependencyGuard } from '../deploy/ssrfGuard.js';
+import { restoreProjectWorkspace } from '../artifacts/index.js';
 
 export const PREVIEW_SECURITY_HEADERS = {
   'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob: https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
@@ -88,10 +89,11 @@ export class PreviewManager {
    * @param {import('../core/eventBus.js').EventBus} deps.eventBus
    * @param {Object} [options]
    */
-  constructor({ storage, sandbox, eventBus }, options = {}) {
+  constructor({ storage, sandbox, eventBus, artifactService = null }, options = {}) {
     this.storage = storage;
     this.sandbox = sandbox;
     this.eventBus = eventBus;
+    this.artifactService = artifactService;
     this.sessions = new Map(); // projectId -> PreviewSession
     this.portRangeStart = options.portRangeStart || 3200;
     this.portRangeEnd = options.portRangeEnd || 3800;
@@ -192,6 +194,37 @@ export class PreviewManager {
     return session;
   }
 
+  async ensureWorkspaceRestored(projectId, tenantId = null) {
+    const existingFiles = this.sandbox.listFiles(projectId);
+    if (existingFiles.length > 0) {
+      return { restored: false, fileCount: existingFiles.length };
+    }
+    if (typeof this.storage?.listArtifactRecords !== 'function') {
+      return { restored: false, fileCount: 0 };
+    }
+
+    let effectiveTenantId = tenantId;
+    if (!effectiveTenantId && typeof this.storage.getProject === 'function') {
+      const project = await this.storage.getProject(projectId);
+      effectiveTenantId = project?.tenant_id || 'tenant-default';
+    }
+
+    const artifacts = await this.storage.listArtifactRecords(projectId, null, { fileType: 'CODE' });
+    if (!artifacts || artifacts.length === 0) {
+      return { restored: false, fileCount: 0 };
+    }
+
+    const res = await restoreProjectWorkspace({
+      storage: this.storage,
+      sandbox: this.sandbox,
+      artifactService: this.artifactService,
+      projectId,
+      tenantId: effectiveTenantId || 'tenant-default',
+      eventBus: this.eventBus
+    });
+    return { restored: true, ...res };
+  }
+
   /**
    * Start a new preview session
    */
@@ -200,6 +233,8 @@ export class PreviewManager {
     if (this.sessions.has(projectId)) {
       await this.stopSession(projectId);
     }
+
+    await this.ensureWorkspaceRestored(projectId);
 
     const { runtimeType, framework } = this.detectProjectRuntime(projectId);
     const session = new PreviewSession(projectId, { runtimeType, framework });
@@ -438,7 +473,7 @@ export class PreviewManager {
    * Handle incoming preview HTTP request (reverse proxy or static asset delivery)
    */
   async handlePreviewRequest(req, res, projectId, subpath = '', tenantId = null) {
-    const project = this.storage.getProject(projectId);
+    const project = await this.storage.getProject(projectId);
     if (!project) {
       res.writeHead(404, { 'Content-Type': 'application/json', ...PREVIEW_SECURITY_HEADERS });
       res.end(JSON.stringify({ error: 'Project not found' }));
@@ -452,6 +487,8 @@ export class PreviewManager {
       return;
     }
 
+    await this.ensureWorkspaceRestored(projectId, effectiveTenantId || project.tenant_id || 'tenant-default');
+
     const session = await this.getOrCreateSession(projectId);
     session.touch();
 
@@ -461,7 +498,7 @@ export class PreviewManager {
     }
 
     // Static SPA file resolution with hot-reload bridge injection
-    return this._serveStaticOrSynthetic(req, res, session, projectId, subpath);
+    return await this._serveStaticOrSynthetic(req, res, session, projectId, subpath);
   }
 
   /**
@@ -522,14 +559,15 @@ export class PreviewManager {
   /**
    * Serve static project files or dynamic synthetic preview
    */
-  _serveStaticOrSynthetic(req, res, session, projectId, subpath) {
-    const project = this.storage.getProject(projectId);
+  async _serveStaticOrSynthetic(req, res, session, projectId, subpath) {
+    const project = await this.storage.getProject(projectId);
     if (!project) {
       res.writeHead(404, { 'Content-Type': 'text/plain', ...PREVIEW_SECURITY_HEADERS });
       res.end('Project not found');
       return;
     }
 
+    await this.ensureWorkspaceRestored(projectId, project.tenant_id || 'tenant-default');
     const files = this.sandbox.listFiles(projectId);
     let cleanSub = subpath ? subpath.replace(/^\/+/, '') : '';
 

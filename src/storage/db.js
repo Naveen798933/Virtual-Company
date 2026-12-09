@@ -37,7 +37,7 @@ export class StorageEngine {
       (dbPathOrConfig.startsWith('postgres://') || dbPathOrConfig.startsWith('postgresql://'));
 
     const isPostgres = options.adapter === 'postgres' ||
-      process.env.DATABASE_ADAPTER === 'postgres' ||
+      (options.adapter !== 'sqlite' && process.env.DATABASE_ADAPTER === 'postgres') ||
       isExplicitPgObject ||
       isExplicitPgString;
 
@@ -586,7 +586,7 @@ export class StorageEngine {
       VALUES (?, ?, ?, ?, 'CREATED', ?, ?, 0, ?, ?)
     `);
     stmt.run(projectId, tenantId, name, description ?? '', budgetUsd, budgetTokens, now, now);
-    this.logAuditEvent(projectId, 'SYSTEM', 'PROJECT_CREATED', `Project ${name} created with ${budgetTokens} tokens`);
+    this.logAuditEvent(projectId, 'SYSTEM', 'PROJECT_CREATED', `Project ${name} created with ${budgetTokens} tokens`, tenantId);
     return this.getProject(projectId);
   }
 
@@ -658,7 +658,7 @@ export class StorageEngine {
       VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, 0, ?, ?)
     `);
     stmt.run(taskId, tenantId, projectId, title, description ?? '', assignedAgent, stage, now, now);
-    this.logAuditEvent(projectId, assignedAgent, 'TASK_CREATED', `Task "${title}" created`);
+    this.logAuditEvent(projectId, assignedAgent, 'TASK_CREATED', `Task "${title}" created`, tenantId);
     return this.getTask(taskId);
   }
 
@@ -740,7 +740,7 @@ export class StorageEngine {
       reqBy,
       now
     );
-    this.logAuditEvent(projectId, requestedBy, 'APPROVAL_REQUESTED', `Approval requested for ${actionType} (${riskLevel} risk)`);
+    this.logAuditEvent(projectId, reqBy, 'APPROVAL_REQUESTED', `Approval requested for ${actionType} (${riskLevel} risk)`, tenantId);
     return this.getApproval(id);
   }
 
@@ -1500,6 +1500,16 @@ export class StorageEngine {
     const now = new Date().toISOString();
     const metaStr = (metadata && typeof metadata === 'object') ? JSON.stringify(metadata) : (metadata || null);
     const confidentialInt = isConfidential ? 1 : 0;
+    const hasContent = content !== null && content !== undefined;
+    const computedHash = fileHash || (hasContent ? crypto.createHash('sha256').update(content, 'utf8').digest('hex') : '');
+    const computedSize = fileSizeBytes > 0 ? fileSizeBytes : (hasContent ? Buffer.byteLength(content, 'utf8') : 0);
+
+    const existing = this.db.prepare(`
+      SELECT id, tenant_id FROM generated_artifacts WHERE project_id = ? AND file_path = ? AND version = ?
+    `).get(projectId, filePath, version);
+    if (existing && existing.tenant_id !== tenantId) {
+      throw new Error(`Tenant ownership mismatch for artifact ${filePath}: expected ${existing.tenant_id}, got ${tenantId}`);
+    }
 
     const stmt = this.db.prepare(`
       INSERT INTO generated_artifacts (
@@ -1509,6 +1519,7 @@ export class StorageEngine {
         created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (project_id, file_path, version) DO UPDATE SET
+        job_id = excluded.job_id,
         file_hash = excluded.file_hash,
         file_size_bytes = excluded.file_size_bytes,
         content = excluded.content,
@@ -1519,16 +1530,20 @@ export class StorageEngine {
         retention_policy = excluded.retention_policy,
         expires_at = excluded.expires_at,
         metadata = excluded.metadata,
+        deleted_at = NULL,
         updated_at = excluded.updated_at
     `);
 
     stmt.run(
-      artifactId, tenantId, projectId, jobId, filePath, fileType, fileHash,
-      fileSizeBytes, content, storageBackend, storageKey, contentType,
+      artifactId, tenantId, projectId, jobId, filePath, fileType, computedHash,
+      computedSize, content, storageBackend, storageKey, contentType,
       confidentialInt, retentionPolicy, expiresAt, metaStr, version, now, now
     );
 
-    return this.getArtifactRecord(artifactId);
+    const row = this.db.prepare(`
+      SELECT * FROM generated_artifacts WHERE project_id = ? AND file_path = ? AND version = ?
+    `).get(projectId, filePath, version);
+    return this._normalizeArtifact(row);
   }
 
   saveArtifact(options) {
@@ -1550,14 +1565,17 @@ export class StorageEngine {
     if (this.isPostgres) {
       return this.pg.listArtifactRecords(projectId, tenantId, filters);
     }
-    let sql = `
-      SELECT * FROM generated_artifacts
-      WHERE project_id = ? AND deleted_at IS NULL
-    `;
+    let sql = filters.includeDeleted
+      ? `SELECT * FROM generated_artifacts WHERE project_id = ?`
+      : `SELECT * FROM generated_artifacts WHERE project_id = ? AND deleted_at IS NULL`;
     const params = [projectId];
     if (tenantId) {
       sql += ` AND tenant_id = ?`;
       params.push(tenantId);
+    }
+    if (filters.jobId) {
+      sql += ` AND job_id = ?`;
+      params.push(filters.jobId);
     }
     if (filters.fileType) {
       sql += ` AND file_type = ?`;
@@ -1572,6 +1590,25 @@ export class StorageEngine {
     const stmt = this.db.prepare(sql);
     const rows = stmt.all(...params);
     return rows.map(r => this._normalizeArtifact(r));
+  }
+
+  markJobArtifactsDeleted(projectId, jobId = null, tenantId = null) {
+    if (this.isPostgres) {
+      return this.pg.markJobArtifactsDeleted(projectId, jobId, tenantId);
+    }
+    const now = new Date().toISOString();
+    let sql = `UPDATE generated_artifacts SET deleted_at = ?, updated_at = ? WHERE project_id = ? AND deleted_at IS NULL`;
+    const params = [now, now, projectId];
+    if (jobId) {
+      sql += ` AND job_id = ?`;
+      params.push(jobId);
+    }
+    if (tenantId) {
+      sql += ` AND tenant_id = ?`;
+      params.push(tenantId);
+    }
+    const info = this.db.prepare(sql).run(...params);
+    return info.changes;
   }
 
   listArtifacts(projectId, tenantId = null) {

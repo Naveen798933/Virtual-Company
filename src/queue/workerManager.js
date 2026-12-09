@@ -3,6 +3,13 @@ import { QueueNames, JobStates } from './queueManager.js';
 import { getRedisConfig } from './redisClient.js';
 import { BudgetExceededError } from '../budget/budgetManager.js';
 import { AuthorizationError } from '../storage/tenantGuard.js';
+import {
+  ArtifactPersistenceError,
+  ArtifactVerificationCodes,
+  collectWorkspaceArtifactManifest,
+  verifyPersistedArtifacts,
+  isTransientPersistenceError
+} from '../artifacts/index.js';
 import { rootLogger } from '../observability/logger.js';
 import { telemetry } from '../observability/telemetry.js';
 import { sentryProvider } from '../observability/sentryProvider.js';
@@ -12,13 +19,20 @@ import { sentryProvider } from '../observability/sentryProvider.js';
  */
 export function isTransientError(error) {
   if (!error) return false;
+  if (typeof error.isTransient === 'boolean') return error.isTransient;
   const msg = (error.message || '').toLowerCase();
 
   // Non-transient errors: Never retry
   if (error instanceof BudgetExceededError || msg.includes('budget exceeded')) return false;
   if (error instanceof AuthorizationError || msg.includes('authorization') || msg.includes('unauthorized') || msg.includes('forbidden')) return false;
+  if (msg.includes('tenant ownership mismatch') || msg.includes('checksum mismatch')) return false;
   if (msg.includes('cancelled') || msg.includes('aborted') || msg.includes('not found')) return false;
   if (msg.includes('required') || msg.includes('invalid argument') || msg.includes('syntaxerror')) return false;
+
+  if (error instanceof ArtifactPersistenceError) {
+    return isTransientPersistenceError(error);
+  }
+  if (isTransientPersistenceError(error)) return true;
 
   // Transient errors: Eligible for exponential backoff retry
   if (msg.includes('econnreset') || msg.includes('econnrefused') || msg.includes('etimedout')) return true;
@@ -245,16 +259,21 @@ export class WorkerManager {
       }
 
       // Execute Autonomous Build via Orchestrator
-      const result = await this.orchestrator.buildProjectAutonomous(projectId, {
-        title,
-        description,
-        prompt: [title, description].filter(Boolean).join('\n\n'),
-        appType,
-        fastMode: Boolean(fastMode)
-      });
-
-      if (this.orchestrator.eventBus) {
-        this.orchestrator.eventBus.off('STAGE_COMPLETED', unsubHandler);
+      let result;
+      try {
+        result = await this.orchestrator.buildProjectAutonomous(projectId, {
+          title,
+          description,
+          prompt: [title, description].filter(Boolean).join('\n\n'),
+          appType,
+          fastMode: Boolean(fastMode),
+          jobId,
+          tenantId: tenantId || 'tenant-default'
+        });
+      } finally {
+        if (this.orchestrator.eventBus) {
+          this.orchestrator.eventBus.off('STAGE_COMPLETED', unsubHandler);
+        }
       }
 
       // Check if project or job was cancelled
@@ -263,15 +282,72 @@ export class WorkerManager {
         throw new UnrecoverableError('Job was cancelled during execution');
       }
 
+      if (!result || result.status === 'FAILED' || result.status === 'CANCELLED') {
+        throw new Error(`Orchestrator build did not succeed (status=${result?.status || 'UNKNOWN'})`);
+      }
+
+      // Defense-in-depth completion gate: verify artifacts in DB read-back before COMPLETED
+      const effectiveTenantId = tenantId || 'tenant-default';
+      if (!result.artifactVerification || result.artifactVerification.verified !== true) {
+        await this.storage.updateProject(projectId, { status: 'FAILED' }, effectiveTenantId);
+        throw new ArtifactPersistenceError(
+          `Worker completion gate blocked job ${jobId}: missing verified artifact report.`,
+          {
+            code: ArtifactVerificationCodes.ZERO_PERSISTED,
+            isTransient: false,
+            details: { jobId, projectId, tenantId: effectiveTenantId }
+          }
+        );
+      }
+
+      if (this.orchestrator.sandbox && typeof this.storage.listArtifactRecords === 'function') {
+        const manifest = collectWorkspaceArtifactManifest(this.orchestrator.sandbox, projectId, {
+          filePaths: result.files
+        });
+        const requiredFiles = ['package.json'].filter(req => manifest.some(m => m.filePath === req));
+        const workerReadBack = await verifyPersistedArtifacts({
+          storage: this.storage,
+          projectId,
+          tenantId: effectiveTenantId,
+          manifest,
+          requiredFiles
+        });
+        if (!workerReadBack.verified) {
+          await this.storage.updateProject(projectId, { status: 'FAILED' }, effectiveTenantId);
+          throw new ArtifactPersistenceError(
+            `Worker DB read-back verification failed for ${projectId} (${workerReadBack.code}): persisted ${workerReadBack.persistedCount}/${workerReadBack.expectedCount}`,
+            {
+              code: workerReadBack.code || ArtifactVerificationCodes.PARTIAL_PERSISTENCE,
+              isTransient: false,
+              details: workerReadBack
+            }
+          );
+        }
+      }
+
+      const filesCreated = Array.isArray(result.filesCreated) && result.filesCreated.length > 0
+        ? result.filesCreated
+        : (Array.isArray(result.files) ? result.files : []);
+      const testsPassed = result.testPassed !== undefined
+        ? Boolean(result.testPassed)
+        : (result.testsPassed !== false);
+      const tokensUsed = result.totalTokens || result.diagnostics?.tokensUsed || 7200;
+
       // Mark Job as COMPLETED in DB with result payload
       await this.storage.completeGenerationJob(jobId, {
         status: JobStates.COMPLETED,
-        tokensUsed: result.totalTokens || 7200,
+        tokensUsed,
         resultPayload: {
           projectId,
           status: result.status,
-          filesCreated: result.filesCreated || [],
-          testsPassed: result.testsPassed !== false,
+          filesCreated,
+          testsPassed,
+          artifactVerification: {
+            verified: true,
+            expectedCount: result.artifactVerification.expectedCount,
+            persistedCount: result.artifactVerification.persistedCount,
+            tenantId: effectiveTenantId
+          },
           previewUrl: `/api/projects/${projectId}/preview/`
         }
       }, tenantId);
@@ -287,7 +363,8 @@ export class WorkerManager {
 
       workerLogger.info(`Worker completed job ${jobId} successfully`, {
         durationMs,
-        tokensUsed: result.totalTokens || 7200
+        tokensUsed,
+        persistedArtifacts: result.artifactVerification.persistedCount
       });
 
       // Record idempotent usage event
@@ -343,7 +420,10 @@ export class WorkerManager {
       }
 
       if (!isTransientError(err)) {
-        // Unrecoverable error: fail fast without retrying
+        // Unrecoverable error: ensure project is not left BUILDING/READY_FOR_DEPLOYMENT and fail fast
+        try {
+          await this.storage.updateProject(projectId, { status: 'FAILED' }, tenantId || 'tenant-default');
+        } catch (_) {}
         await this.storage.completeGenerationJob(jobId, {
           status: JobStates.FAILED,
           errorMessage: err.message
@@ -351,6 +431,11 @@ export class WorkerManager {
         throw new UnrecoverableError(err.message);
       }
       // Re-throw transient error for BullMQ exponential backoff retry
+      try {
+        await this.storage.updateGenerationJob(jobId, {
+          errorMessage: err.message
+        }, tenantId);
+      } catch (_) {}
       throw err;
     } finally {
       this.activeJobs.delete(jobId);

@@ -9,14 +9,17 @@ import { telemetry } from '../observability/telemetry.js';
 
 export class GeminiClient {
   constructor(options = {}) {
-    if (!process.env.GEMINI_API_KEY && typeof process.loadEnvFile === 'function') {
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT !== undefined;
+    if (!isTestEnv && process.env.SIMULATION_MODE !== 'true' && !process.env.GEMINI_API_KEY && typeof process.loadEnvFile === 'function') {
       try { process.loadEnvFile(); } catch (_) {}
     }
     this.apiKey = options.apiKey || process.env.GEMINI_API_KEY || null;
     this.model = options.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     this.fallbackModel = options.fallbackModel || process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash';
     this.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
-    this.simulationMode = Boolean(options.simulationMode) || !this.apiKey;
+    this.simulationMode = options.simulationMode !== undefined
+      ? Boolean(options.simulationMode)
+      : (process.env.SIMULATION_MODE === 'true' || !this.apiKey);
     this.requestTimestamps = [];
     this.maxRequestsPerMinute = Number(options.maxRequestsPerMinute || process.env.GEMINI_RPM_LIMIT || 14);
 

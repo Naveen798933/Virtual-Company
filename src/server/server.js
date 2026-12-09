@@ -32,7 +32,8 @@ import {
   SignedUrlError,
   RetentionPolicies,
   ArtifactTypes,
-  ArtifactCategories
+  ArtifactCategories,
+  restoreProjectWorkspace
 } from '../artifacts/index.js';
 import { DeploymentManager, QuotaExceededError } from '../deploy/deploymentManager.js';
 import { rootLogger, StructuredLogger } from '../observability/logger.js';
@@ -75,7 +76,13 @@ export class VirtualHouseServer {
     this.workspacesDir = options.workspacesDir || path.resolve('data/workspaces');
 
     this.ownsStorage = !options.storage;
-    this.storage = options.storage || new StorageEngine(this.dbPath);
+    const explicitSqliteDbPath = Boolean(
+      options.dbPath &&
+      options.adapter !== 'postgres' &&
+      !String(options.dbPath).startsWith('postgres')
+    );
+    const storageOptions = options.storageOptions || (explicitSqliteDbPath ? { adapter: 'sqlite' } : {});
+    this.storage = options.storage || new StorageEngine(this.dbPath, storageOptions);
 
     // Authentication, Identity & RBAC Configuration
     this.authEnabled = options.authEnabled !== undefined ? options.authEnabled : (process.env.AUTH_ENABLED === 'true' || options.authRequired === true);
@@ -142,10 +149,20 @@ export class VirtualHouseServer {
       eventBus: this.eventBus
     });
 
+    // Project Artifact Storage & Signed URL Service
+    this.artifactService = options.artifactService || new ArtifactService({
+      storageEngine: this.storage,
+      storageProvider: options.storageProvider
+    });
+    if (this.storage && this.artifactService.storageEngine !== this.storage) {
+      this.artifactService.setStorageEngine(this.storage);
+    }
+
     this.previewManager = new PreviewManager({
       storage: this.storage,
       sandbox: this.sandbox,
-      eventBus: this.eventBus
+      eventBus: this.eventBus,
+      artifactService: this.artifactService
     });
 
     this.auditEngine = new AuditEngine({
@@ -166,7 +183,8 @@ export class VirtualHouseServer {
     this.queueManager = options.queueManager || (this.asyncEnabled ? new QueueManager({
       storage: this.storage,
       eventBus: this.eventBus,
-      redisConfig: options.redisConfig
+      redisConfig: options.redisConfig,
+      prefix: options.prefix
     }) : null);
     // Multi-Cloud Deployment Manager
     this.deploymentManager = options.deploymentManager || new DeploymentManager({
@@ -192,15 +210,6 @@ export class VirtualHouseServer {
       prefix: effectivePrefix,
       concurrency: options.concurrency
     }) : null);
-
-    // Project Artifact Storage & Signed URL Service
-    this.artifactService = options.artifactService || new ArtifactService({
-      storageEngine: this.storage,
-      storageProvider: options.storageProvider
-    });
-    if (this.storage && this.artifactService.storageEngine !== this.storage) {
-      this.artifactService.setStorageEngine(this.storage);
-    }
 
     // SSE Subscribers (all connected dashboard clients)
     this.sseClients = new Set();
@@ -233,8 +242,10 @@ export class VirtualHouseServer {
         : new StripeBillingProvider({ storage: this.storage, webhookSecret: options.stripeWebhookSecret, apiKey: options.stripeApiKey })
     );
 
-    // Seed default project
-    this.initDefaultProject();
+    // Seed default project synchronously in SQLite; Postgres seeds cleanly inside start()
+    if (!this.storage.isPostgres) {
+      this.initDefaultProject();
+    }
 
     // V2 Router & Real-Time WebSocket Gateway
     this.v2Router = new V2Router({ orchestrator: this.orchestrator, storage: this.storage });
@@ -283,10 +294,10 @@ export class VirtualHouseServer {
     }
   }
 
-  initDefaultProject() {
-    const projects = this.storage.listProjects();
+  async initDefaultProject() {
+    const projects = await this.storage.listProjects();
     if (projects.length === 0) {
-      const proj = this.storage.createProject({
+      const proj = await this.storage.createProject({
         id: 'proj-ecommerce-core',
         name: 'Nexus Cloud Store Engine',
         description: 'Next-generation microservices eCommerce engine with real-time inventory and Stripe billing.',
@@ -294,14 +305,14 @@ export class VirtualHouseServer {
         budgetTokens: 125000
       });
 
-      this.storage.createTask({
+      await this.storage.createTask({
         id: 'task-prd',
         projectId: proj.id,
         title: 'Draft Product Specifications & User Journeys',
         assignedAgent: AgentRoles.PM,
         stage: 'INTAKE'
       });
-      this.storage.createTask({
+      await this.storage.createTask({
         id: 'task-arch',
         projectId: proj.id,
         title: 'Design API Schema & Microservice Contracts',
@@ -324,8 +335,9 @@ export class VirtualHouseServer {
       });
 
       // Seed approval
-      this.approvalManager.requestApproval({
+      await this.approvalManager.requestApproval({
         projectId: proj.id,
+        tenantId: proj.tenant_id || 'tenant-default',
         actionType: GatedActions.PRODUCTION_DEPLOYMENT,
         payload: { releaseTarget: 'us-east-1.prod', version: 'v1.0.0-rc4', qaVerification: 'PASS' },
         riskLevel: 'CRITICAL',
@@ -333,6 +345,40 @@ export class VirtualHouseServer {
         requestedBy: AgentRoles.DEVOPS
       });
     }
+  }
+
+  /**
+   * Restore project files from persistent database artifacts when ephemeral local workspace is empty (or force=true).
+   */
+  async ensureProjectWorkspaceRestored(projectId, tenantId = null, { force = false } = {}) {
+    const existingFiles = this.sandbox.listFiles(projectId);
+    if (!force && existingFiles.length > 0) {
+      return { restored: false, fileCount: existingFiles.length, files: existingFiles };
+    }
+    const project = await this.storage.getProject(projectId);
+    if (!project) {
+      return { restored: false, fileCount: existingFiles.length, files: existingFiles };
+    }
+    const effectiveTenantId = tenantId || project.tenant_id || 'tenant-default';
+    if (project.tenant_id && effectiveTenantId !== project.tenant_id) {
+      throw new Error(`Tenant ownership mismatch for project ${projectId}: expected ${project.tenant_id}, got ${effectiveTenantId}`);
+    }
+    if (typeof this.storage.listArtifactRecords !== 'function') {
+      return { restored: false, fileCount: existingFiles.length, files: existingFiles };
+    }
+    const artifacts = await this.storage.listArtifactRecords(projectId, null, { fileType: 'CODE' });
+    if (!artifacts || artifacts.length === 0) {
+      return { restored: false, fileCount: existingFiles.length, files: existingFiles };
+    }
+    const res = await restoreProjectWorkspace({
+      storage: this.storage,
+      sandbox: this.sandbox,
+      artifactService: this.artifactService,
+      projectId,
+      tenantId: effectiveTenantId,
+      eventBus: this.eventBus
+    });
+    return { restored: true, ...res };
   }
 
   async handleRequest(req, res) {
@@ -792,12 +838,12 @@ export class VirtualHouseServer {
       // ── Status ──────────────────────────────────────────────────────────
       if (pathname === '/api/status' && method === 'GET') {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PROJECT_READ)) return;
-        const projects = this.storage.listProjects();
+        const projects = await this.storage.listProjects();
         const activeProject = projects[0] || null;
         let budgetSummary = null, pendingApprovals = [], auditLogs = [], files = [], dag = null, gitLog = [];
 
         if (activeProject) {
-          const raw = this.budgetManager.getBudgetSummary(activeProject.id);
+          const raw = await this.budgetManager.getBudgetSummary(activeProject.id);
           // Normalize field names for frontend (limitTokens, limitUsd etc.)
           budgetSummary = {
             ...raw,
@@ -805,8 +851,8 @@ export class VirtualHouseServer {
             limitUsd: raw.budgetUsd,
             spentUsd: raw.spentUsd,
           };
-          pendingApprovals = this.approvalManager.listPending(activeProject.id);
-          auditLogs = this.storage.getAuditLogs(activeProject.id, 30);
+          pendingApprovals = await this.approvalManager.listPending(activeProject.id);
+          auditLogs = await this.storage.getAuditLogs(activeProject.id, 30);
           files = this.sandbox.listFiles(activeProject.id);
           dag = this.orchestrator.getDAG(activeProject.id).serialize();
           try { gitLog = this.orchestrator.getGit(activeProject.id).getLog(10); } catch (_) {}
@@ -838,7 +884,7 @@ export class VirtualHouseServer {
       if (pathname === '/api/projects' && method === 'GET') {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PROJECT_READ)) return;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(this.storage.listProjects()));
+        res.end(JSON.stringify(await this.storage.listProjects()));
         return;
       }
 
@@ -848,7 +894,7 @@ export class VirtualHouseServer {
         const id = 'proj-' + crypto.randomUUID().slice(0, 8);
         const isRealUser = Boolean(req.user?.id && req.user.id !== 'usr-default');
         const tenantId = req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || body.tenantId || 'tenant-default';
-        const project = this.storage.createProject({
+        const project = await this.storage.createProject({
           id,
           tenantId,
           ownerId: isRealUser ? req.user.id : null,
@@ -890,7 +936,7 @@ export class VirtualHouseServer {
       if (pathname.match(/^\/api\/projects\/([^/]+)$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
         if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.PROJECT_READ))) return;
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Project not found' }));
@@ -904,6 +950,7 @@ export class VirtualHouseServer {
       // ── Project Diagnostics ───────────────────────────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/diagnostics$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
+        await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null).catch(() => {});
         const diagnostics = this.orchestrator.getDiagnostics(projectId);
         let diskDiagnostics = null;
         try {
@@ -1114,7 +1161,7 @@ export class VirtualHouseServer {
         const projectId = pathname.split('/')[3];
         if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.PROJECT_EXPORT))) return;
 
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Project not found' }));
@@ -1124,6 +1171,7 @@ export class VirtualHouseServer {
         const tenantId = req.user?.tenantId || req.tenantId || project.tenant_id || 'tenant-default';
 
         try {
+          await this.ensureProjectWorkspaceRestored(projectId, tenantId);
           const workspaceDir = this.sandbox.getProjectWorkspace(projectId);
           const { artifact, signedDownloadUrl, buffer } = await this.artifactService.packageAndStoreProjectZip(
             projectId,
@@ -1197,7 +1245,7 @@ export class VirtualHouseServer {
           await this.usageMeter.checkLimit(tenantId, 'concurrency');
         }
 
-        const project = this.storage.createProject({
+        const project = await this.storage.createProject({
           id,
           tenantId,
           ownerId: createdBy,
@@ -1479,7 +1527,7 @@ export class VirtualHouseServer {
           return;
         }
 
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Project not found' }));
@@ -1606,6 +1654,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/run-tests$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
+        await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null);
         const runResult = await this.sandbox.executeCommand(projectId, 'node --test', {
           agentRole: 'QA',
           timeoutMs: 15000
@@ -1675,9 +1724,27 @@ export class VirtualHouseServer {
         return;
       }
 
+      // ── Restore Workspace from Persisted Artifacts ────────────────────────
+      if (pathname.match(/^\/api\/projects\/([^/]+)\/restore$/) && method === 'POST') {
+        const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.FILE_WRITE))) return;
+        const effectiveTenant = req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null;
+        try {
+          const restored = await this.ensureProjectWorkspaceRestored(projectId, effectiveTenant, { force: true });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ...restored }));
+        } catch (err) {
+          const status = err.message.includes('Tenant ownership mismatch') ? 403 : 400;
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err.message, code: err.code }));
+        }
+        return;
+      }
+
       // ── Git Log ───────────────────────────────────────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/git\/log$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
+        await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null).catch(() => {});
         const limit = safeLimit(query.limit, 20);
         const git = this.orchestrator.getGit(projectId);
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1689,6 +1756,7 @@ export class VirtualHouseServer {
       if (pathname.match(/^\/api\/projects\/([^/]+)\/files\/content$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
         if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.FILE_READ))) return;
+        await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null);
         const file = query.file;
         if (!file) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1704,6 +1772,7 @@ export class VirtualHouseServer {
       if (pathname.match(/^\/api\/projects\/([^/]+)\/files$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
         if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.FILE_READ))) return;
+        await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null);
         const files = this.sandbox.listFiles(projectId);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(files));
@@ -1751,7 +1820,7 @@ export class VirtualHouseServer {
         const projectId = query.projectId;
         if (!projectId) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Missing projectId' })); return; }
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(this.storage.listApprovals(projectId)));
+        res.end(JSON.stringify(await this.storage.listApprovals(projectId)));
         return;
       }
 
@@ -1761,7 +1830,7 @@ export class VirtualHouseServer {
         const body = await this.readJsonBody(req);
         const rawDec = (body.decision || '').toUpperCase();
         const decision = rawDec === 'APPROVED' ? 'APPROVE' : (rawDec === 'REJECTED' ? 'REJECT' : rawDec);
-        const resolved = this.approvalManager.resolveApproval(approvalId, {
+        const resolved = await this.approvalManager.resolveApproval(approvalId, {
           decision,
           operatorId: body.operatorId || body.reviewer || 'Operator',
           notes: body.notes || ''
@@ -1769,8 +1838,8 @@ export class VirtualHouseServer {
         this._broadcastSSE('APPROVAL_RESOLVED', resolved);
         if (resolved.action_type === GatedActions.PRODUCTION_DEPLOYMENT && resolved.status === 'APPROVED') {
           const projectId = resolved.project_id;
-          this.storage.logAuditEvent(projectId, 'DEVOPS', 'PRODUCTION_RELEASE_COMPLETE',
-            `Production deployment authorized by ${resolved.resolved_by} (Approval: ${resolved.id})`);
+          await this.storage.logAuditEvent(projectId, 'DEVOPS', 'PRODUCTION_RELEASE_COMPLETE',
+            `Production deployment authorized by ${resolved.resolved_by} (Approval: ${resolved.id})`, resolved.tenant_id || 'tenant-default');
           this._broadcastSSE('DEPLOYMENT_COMPLETE', { status: 'DEPLOYED_TO_PRODUCTION', resolved });
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1782,7 +1851,7 @@ export class VirtualHouseServer {
       if (pathname === '/api/budget/increase' && method === 'POST') {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.ORG_BILLING_MANAGE)) return;
         const body = await this.readJsonBody(req);
-        const updated = this.budgetManager.applyApprovedBudgetIncrease(
+        const updated = await this.budgetManager.applyApprovedBudgetIncrease(
           body.projectId, Number(body.additionalTokens) || 25000, body.authorizedBy || 'OPERATOR'
         );
         this._broadcastSSE('BUDGET_UPDATED', updated);
@@ -1794,7 +1863,7 @@ export class VirtualHouseServer {
       // ── Project Live Preview Management Endpoints ─────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/status$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Project not found' })); return; }
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'];
         if (effectiveTenantId && project.tenant_id && project.tenant_id !== effectiveTenantId) {
@@ -1802,6 +1871,7 @@ export class VirtualHouseServer {
           res.end(JSON.stringify({ error: 'Forbidden: Access to another tenant\'s preview session is prohibited' }));
           return;
         }
+        await this.ensureProjectWorkspaceRestored(projectId, effectiveTenantId || project.tenant_id || 'tenant-default');
         const session = await this.previewManager.getOrCreateSession(projectId);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(session.toJSON()));
@@ -1810,7 +1880,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/start$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Project not found' })); return; }
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'];
         if (effectiveTenantId && project.tenant_id && project.tenant_id !== effectiveTenantId) {
@@ -1859,7 +1929,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/logs$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Project not found' })); return; }
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'];
         if (effectiveTenantId && project.tenant_id && project.tenant_id !== effectiveTenantId) {
@@ -2037,9 +2107,10 @@ export class VirtualHouseServer {
       // ── Export Project Bundle ─────────────────────────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/export$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
-        const project = this.storage.getProject(projectId);
+        const project = await this.storage.getProject(projectId);
         if (!project) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Project not found' })); return; }
 
+        await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || project.tenant_id || 'tenant-default');
         const files = this.sandbox.listFiles(projectId);
         const exportPackage = {
           projectId: project.id,
@@ -2138,7 +2209,7 @@ export class VirtualHouseServer {
         const { action, agentRole, targetRole, payload, projectId } = body;
 
         this.eventBus.publish(action || 'OFFICE_ACTION', {
-          projectId: projectId || (this.storage.listProjects()[0]?.id),
+          projectId: projectId || ((await this.storage.listProjects())[0]?.id),
           agentRole,
           targetRole,
           ...payload,
@@ -2346,7 +2417,14 @@ export class VirtualHouseServer {
 
   _sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-  start() {
+  async start() {
+    if (this.storage.isPostgres) {
+      try {
+        await this.initDefaultProject();
+      } catch (err) {
+        this.logger.error('Failed to seed default project in Postgres', { error: err.message });
+      }
+    }
     return new Promise(resolve => {
       this.server.listen(this.port, this.host, () => {
         const addr = this.server.address();

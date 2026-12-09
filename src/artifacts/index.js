@@ -12,3 +12,13 @@ export {
   PathValidationError,
   EXCLUDED_PATTERNS
 } from './pathValidator.js';
+export {
+  ArtifactPersistenceError,
+  ArtifactVerificationCodes,
+  computeSha256,
+  isTransientPersistenceError,
+  collectWorkspaceArtifactManifest,
+  verifyPersistedArtifacts,
+  persistAndVerifyProjectArtifacts,
+  restoreProjectWorkspace
+} from './artifactVerification.js';

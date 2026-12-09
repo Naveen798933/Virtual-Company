@@ -455,7 +455,18 @@ export class PostgresStorageAdapter {
       progressPct, progressStage, progressMessage,
       startedAt, now
     ]);
-    return res.rows[0];
+    return this._normalizeJob(res.rows[0]);
+  }
+
+  _normalizeJob(job) {
+    if (!job) return null;
+    const copy = { ...job };
+    if (copy.result_payload && typeof copy.result_payload === 'string') {
+      try { copy.resultPayload = JSON.parse(copy.result_payload); } catch (_) { copy.resultPayload = copy.result_payload; }
+    } else if (copy.result_payload) {
+      copy.resultPayload = copy.result_payload;
+    }
+    return copy;
   }
 
   async getGenerationJob(id, tenantId = null) {
@@ -466,7 +477,7 @@ export class PostgresStorageAdapter {
       params.push(tenantId);
     }
     const res = await this.query(sql, params);
-    return res.rows[0] || null;
+    return this._normalizeJob(res.rows[0] || null);
   }
 
   async getGenerationJobByIdempotencyKey(key, tenantId = null) {
@@ -478,7 +489,7 @@ export class PostgresStorageAdapter {
       params.push(tenantId);
     }
     const res = await this.query(sql, params);
-    return res.rows[0] || null;
+    return this._normalizeJob(res.rows[0] || null);
   }
 
   async updateGenerationJob(id, updates = {}, tenantId = null) {
@@ -528,7 +539,7 @@ export class PostgresStorageAdapter {
 
     sql += ` RETURNING *`;
     const res = await this.query(sql, params);
-    return res.rows[0] || null;
+    return this._normalizeJob(res.rows[0] || null);
   }
 
   async listGenerationJobs({ projectId = null, tenantId = null, queueName = null, status = null, limit = 50 } = {}) {
@@ -557,7 +568,7 @@ export class PostgresStorageAdapter {
     params.push(limit);
     const sql = `SELECT * FROM generation_jobs ${where} ORDER BY created_at DESC LIMIT $${idx}`;
     const res = await this.query(sql, params);
-    return res.rows;
+    return res.rows.map(r => this._normalizeJob(r));
   }
 
   async getInterruptedGenerationJobs() {
@@ -567,7 +578,7 @@ export class PostgresStorageAdapter {
       ORDER BY created_at ASC
     `;
     const res = await this.query(sql);
-    return res.rows;
+    return res.rows.map(r => this._normalizeJob(r));
   }
 
   async completeGenerationJob(id, { tokensUsed = 0, errorMessage = null, status = 'COMPLETED', resultPayload = null }, tenantId = null) {
@@ -587,7 +598,7 @@ export class PostgresStorageAdapter {
     }
     sql += ` RETURNING *`;
     const res = await this.query(sql, params);
-    return res.rows[0] || null;
+    return this._normalizeJob(res.rows[0] || null);
   }
 
   // ── ARTIFACT STORAGE & METADATA ──────────────────────────────────────────
@@ -612,8 +623,18 @@ export class PostgresStorageAdapter {
   }) {
     const artifactId = id || `art-${crypto.randomUUID().slice(0, 12)}`;
     const now = new Date().toISOString();
-    const hash = fileHash || (content ? crypto.createHash('sha256').update(content, 'utf8').digest('hex') : '');
-    const size = fileSizeBytes || (content ? Buffer.byteLength(content, 'utf8') : 0);
+    const hasContent = content !== null && content !== undefined;
+    const hash = fileHash || (hasContent ? crypto.createHash('sha256').update(content, 'utf8').digest('hex') : '');
+    const size = fileSizeBytes > 0 ? fileSizeBytes : (hasContent ? Buffer.byteLength(content, 'utf8') : 0);
+
+    // Enforce tenant ownership before updating an existing versioned path
+    const existingRes = await this.query(
+      `SELECT id, tenant_id FROM generated_artifacts WHERE project_id = $1 AND file_path = $2 AND version = $3`,
+      [projectId, filePath, version]
+    );
+    if (existingRes.rows[0] && existingRes.rows[0].tenant_id !== tenantId) {
+      throw new Error(`Tenant ownership mismatch for artifact ${filePath}: expected ${existingRes.rows[0].tenant_id}, got ${tenantId}`);
+    }
 
     const sql = `
       INSERT INTO generated_artifacts (
@@ -623,6 +644,7 @@ export class PostgresStorageAdapter {
         created_at, updated_at
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18)
       ON CONFLICT (project_id, file_path, version) DO UPDATE SET
+        job_id = EXCLUDED.job_id,
         file_hash = EXCLUDED.file_hash,
         file_size_bytes = EXCLUDED.file_size_bytes,
         content = EXCLUDED.content,
@@ -633,6 +655,7 @@ export class PostgresStorageAdapter {
         retention_policy = EXCLUDED.retention_policy,
         expires_at = EXCLUDED.expires_at,
         metadata = EXCLUDED.metadata,
+        deleted_at = NULL,
         updated_at = EXCLUDED.updated_at
       RETURNING *
     `;
@@ -656,13 +679,19 @@ export class PostgresStorageAdapter {
   }
 
   async listArtifactRecords(projectId, tenantId = null, filters = {}) {
-    let sql = `SELECT * FROM generated_artifacts WHERE project_id = $1 AND deleted_at IS NULL`;
+    let sql = filters.includeDeleted
+      ? `SELECT * FROM generated_artifacts WHERE project_id = $1`
+      : `SELECT * FROM generated_artifacts WHERE project_id = $1 AND deleted_at IS NULL`;
     const params = [projectId];
     let idx = 2;
 
     if (tenantId) {
       sql += ` AND tenant_id = $${idx++}`;
       params.push(tenantId);
+    }
+    if (filters.jobId) {
+      sql += ` AND job_id = $${idx++}`;
+      params.push(filters.jobId);
     }
     if (filters.fileType) {
       sql += ` AND file_type = $${idx++}`;
@@ -686,6 +715,23 @@ export class PostgresStorageAdapter {
     const sql = `DELETE FROM generated_artifacts WHERE id = $1`;
     const res = await this.query(sql, [id]);
     return res.rowCount > 0;
+  }
+
+  async markJobArtifactsDeleted(projectId, jobId = null, tenantId = null) {
+    const now = new Date().toISOString();
+    let sql = `UPDATE generated_artifacts SET deleted_at = $1, updated_at = $1 WHERE project_id = $2 AND deleted_at IS NULL`;
+    const params = [now, projectId];
+    let idx = 3;
+    if (jobId) {
+      sql += ` AND job_id = $${idx++}`;
+      params.push(jobId);
+    }
+    if (tenantId) {
+      sql += ` AND tenant_id = $${idx++}`;
+      params.push(tenantId);
+    }
+    const res = await this.query(sql, params);
+    return res.rowCount;
   }
 
   async markArtifactDeleted(id) {

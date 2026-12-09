@@ -8,6 +8,11 @@ export function loadEnvironment() {
   if (isLoaded) return;
   isLoaded = true;
 
+  const isTestEnv = process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT !== undefined;
+  if (isTestEnv && process.env.LOAD_DOTENV_IN_TEST !== 'true') {
+    return;
+  }
+
   if (typeof process.loadEnvFile === 'function') {
     const candidates = [
       path.resolve(process.cwd(), '.env'),

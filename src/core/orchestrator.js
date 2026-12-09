@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -18,6 +19,7 @@ import { A2ABus } from './a2aBus.js';
 import { SquadCoordinator } from './squadCoordinator.js';
 import { MemoryService } from '../memory/memoryService.js';
 import { BrowserTestRunner } from '../qa/index.js';
+import { persistAndVerifyProjectArtifacts } from '../artifacts/index.js';
 
 const MAX_SELF_HEAL_ATTEMPTS = 3;
 
@@ -50,7 +52,10 @@ export class Orchestrator {
     } else if (process.env.ENABLE_V2_MULTI_MODEL_GATEWAY === 'true') {
       this.llm = new ModelGateway();
     } else {
-      this.llm = new GeminiClient({ apiKey: process.env.GEMINI_API_KEY });
+      this.llm = new GeminiClient({
+        apiKey: process.env.GEMINI_API_KEY,
+        simulationMode: process.env.SIMULATION_MODE === 'true' ? true : undefined
+      });
     }
     this.eventBus = options.eventBus || new EventBus(this.storage);
     this.a2aBus = options.a2aBus || new A2ABus({ storage: this.storage });
@@ -158,14 +163,19 @@ export class Orchestrator {
 
     // --- Budget Metering ---
     try {
-      this.budgetManager.recordUsage(projectId, {
+      await this.budgetManager.recordUsage(projectId, {
         agentRole: stageDef.agent,
         tokens: llmResult.tokensUsed,
         purpose: `${stageDef.label} — LLM inference${llmResult.simulated ? ' (simulated)' : ''}`
       });
     } catch (err) {
       if (err instanceof BudgetExceededError) {
-        this.eventBus.publish(BusEvents.BUDGET_EXCEEDED, { projectId, stageId, message: err.message });
+        this.eventBus.publish(BusEvents.BUDGET_EXCEEDED, {
+          projectId,
+          tenantId: project.tenant_id || 'tenant-default',
+          stageId,
+          message: err.message
+        });
         dag.markFailed(stageId, err);
         throw err;
       }
@@ -231,7 +241,7 @@ export class Orchestrator {
       tokensUsed: llmResult.tokensUsed,
       commit,
       testResult,
-      budget: this.budgetManager.getBudgetSummary(projectId),
+      budget: await this.budgetManager.getBudgetSummary(projectId),
       dag: dag.serialize(),
       simulated: llmResult.simulated
     };
@@ -344,7 +354,8 @@ export class Orchestrator {
   }
 
   async _requestDeploymentApproval(projectId, project, git) {
-    const existingApprovals = await this.storage.listApprovals(projectId, 'PENDING');
+    const tenantId = project.tenant_id || 'tenant-default';
+    const existingApprovals = await this.storage.listApprovals(projectId, 'PENDING', tenantId);
     const existing = (existingApprovals || [])
       .find(a => a.action_type === GatedActions.PRODUCTION_DEPLOYMENT);
     if (existing) return existing;
@@ -352,8 +363,9 @@ export class Orchestrator {
     const commitLog = git.getLog(5);
     const latestCommit = commitLog[0];
 
-    return this.approvalManager.requestApproval({
+    return await this.approvalManager.requestApproval({
       projectId,
+      tenantId,
       actionType: GatedActions.PRODUCTION_DEPLOYMENT,
       payload: {
         targetEnvironment: 'PRODUCTION',
@@ -591,6 +603,12 @@ export class Orchestrator {
     const project = await this.storage.getProject(projectId);
     if (!project) throw new Error(`Project ${projectId} not found`);
 
+    const tenantId = options.tenantId || project.tenant_id || 'tenant-default';
+    if (project.tenant_id && options.tenantId && project.tenant_id !== options.tenantId) {
+      throw new Error(`Tenant ownership mismatch for project ${projectId}: expected ${project.tenant_id}, got ${options.tenantId}`);
+    }
+    const jobId = options.jobId || null;
+
     // Reset or initialize control flags
     this.pipelineControls[projectId] = { paused: false, cancelled: false, pausePromise: null, resolvePause: null };
 
@@ -599,7 +617,7 @@ export class Orchestrator {
     const isFast = Boolean(options.fastMode);
     const sleepTime = isFast ? 10 : 350;
 
-    this.storage.updateProject(projectId, { status: 'BUILDING' });
+    await this.storage.updateProject(projectId, { status: 'BUILDING' }, tenantId);
 
     try {
       // Step 1: Deep Prompt Understanding & Dynamic Requirement Extraction
@@ -671,8 +689,9 @@ export class Orchestrator {
       for (const t of taskDefs) {
         if (teamRoles.includes(t.role) || ['PM', 'ARCHITECT', 'BACKEND', 'FRONTEND', 'QA', 'DEVOPS'].includes(t.role)) {
           try {
-            const created = this.storage.createTask({
+            const created = await this.storage.createTask({
               id: t.id,
+              tenantId,
               projectId,
               title: t.title,
               assignedAgent: t.role,
@@ -680,8 +699,8 @@ export class Orchestrator {
             });
             tasks.push(created);
             diagnosticRecord.agentTasks.push({ id: t.id, title: t.title, role: t.role, stage: t.stage });
-          } catch (artErr) {
-            console.error(`[Orchestrator] Failed to persist artifact ${relPath}:`, artErr.message);
+          } catch (taskErr) {
+            console.error(`[Orchestrator] Failed to create task ${t.id}:`, taskErr.message);
           }
         }
       }
@@ -718,12 +737,12 @@ export class Orchestrator {
         domain: synthesized.domain,
         prdSnippet: synthesized.prd.slice(0, 300)
       });
-      this.budgetManager.recordUsage(projectId, {
+      await this.budgetManager.recordUsage(projectId, {
         agentRole: 'PM', tokens: 1200, purpose: 'PRD synthesis & story decomposition'
       });
       dag.markCompleted('STAGE_INTAKE', { tokensUsed: 1200, output: { file: 'docs/PRD.md' } });
       this.eventBus.publish(BusEvents.STAGE_COMPLETED, {
-        projectId, stageId: 'STAGE_INTAKE', agentRole: 'PM', agentName: 'Sofia Ramos',
+        projectId, tenantId, stageId: 'STAGE_INTAKE', agentRole: 'PM', agentName: 'Sofia Ramos',
         message: 'PRD and acceptance criteria verified.'
       });
 
@@ -742,12 +761,12 @@ export class Orchestrator {
       this.sandbox.writeFileSafely(projectId, 'docs/ADR-001.md', synthesized.adr);
       diagnosticRecord.filesCreated.push('docs/ADR-001.md');
       diagnosticRecord.pipelineStages['STAGE_ARCHITECTURE'] = { status: 'COMPLETED', tokensUsed: 1500, output: 'docs/ADR-001.md' };
-      this.budgetManager.recordUsage(projectId, {
+      await this.budgetManager.recordUsage(projectId, {
         agentRole: 'ARCHITECT', tokens: 1500, purpose: 'Architecture Decision Record ADR-001'
       });
       dag.markCompleted('STAGE_ARCHITECTURE', { tokensUsed: 1500, output: { file: 'docs/ADR-001.md' } });
       this.eventBus.publish(BusEvents.STAGE_COMPLETED, {
-        projectId, stageId: 'STAGE_ARCHITECTURE', agentRole: 'ARCHITECT', agentName: 'Marcus Vance',
+        projectId, tenantId, stageId: 'STAGE_ARCHITECTURE', agentRole: 'ARCHITECT', agentName: 'Marcus Vance',
         message: 'System architecture & API contracts defined.'
       });
 
@@ -785,12 +804,12 @@ export class Orchestrator {
           }
 
           const writtenBackendPaths = backendFiles.map(f => f.path);
-          this.budgetManager.recordUsage(projectId, {
+          await this.budgetManager.recordUsage(projectId, {
             agentRole: 'BACKEND', tokens: 2400, purpose: 'Synthesize REST API & data models'
           });
           dag.markCompleted('STAGE_BACKEND', { tokensUsed: 2400, output: { files: writtenBackendPaths } });
           this.eventBus.publish(BusEvents.STAGE_COMPLETED, {
-            projectId, stageId: 'STAGE_BACKEND', agentRole: 'BACKEND', agentName: 'David Chen',
+            projectId, tenantId, stageId: 'STAGE_BACKEND', agentRole: 'BACKEND', agentName: 'David Chen',
             message: 'Backend API endpoints, migrations and business logic synthesized.'
           });
           return writtenBackendPaths;
@@ -804,12 +823,12 @@ export class Orchestrator {
           }
 
           const writtenFrontendPaths = frontendFiles.map(f => f.path);
-          this.budgetManager.recordUsage(projectId, {
+          await this.budgetManager.recordUsage(projectId, {
             agentRole: 'FRONTEND', tokens: 2100, purpose: 'Synthesize Responsive Glassmorphic UI & Styles'
           });
           dag.markCompleted('STAGE_FRONTEND', { tokensUsed: 2100, output: { files: writtenFrontendPaths } });
           this.eventBus.publish(BusEvents.STAGE_COMPLETED, {
-            projectId, stageId: 'STAGE_FRONTEND', agentRole: 'FRONTEND', agentName: 'Aria Patel',
+            projectId, tenantId, stageId: 'STAGE_FRONTEND', agentRole: 'FRONTEND', agentName: 'Aria Patel',
             message: 'Frontend responsive UI and stylesheet synthesized.'
           });
           return writtenFrontendPaths;
@@ -913,11 +932,12 @@ export class Orchestrator {
         });
       }
 
-      this.budgetManager.recordUsage(projectId, {
-        agentRole: 'QA', tokens: 800 + (correctionAttempts * 400), purpose: 'Sandboxed node:test execution & self-healing'
+      const qaTokens = 800 + (correctionAttempts * 400);
+      await this.budgetManager.recordUsage(projectId, {
+        agentRole: 'QA', tokens: qaTokens, purpose: 'Sandboxed node:test execution & self-healing'
       });
       dag.markCompleted('STAGE_QA', {
-        tokensUsed: 800 + (correctionAttempts * 400),
+        tokensUsed: qaTokens,
         output: { testPassed: finalTestPassed, correctionAttempts, exitCode: testRun.exitCode }
       });
 
@@ -958,65 +978,75 @@ export class Orchestrator {
 
       this.eventBus.publish(BusEvents.GIT_COMMIT, {
         projectId,
+        tenantId,
         stageId: 'STAGE_DEPLOY_REQUEST',
         agentRole: 'DEVOPS',
         message: `Committed ${allFiles.length} files. Hash: ${commit.hash}`
       });
 
-      // Persist all generated source files to PostgreSQL generated_artifacts
-      let persistedArtifactCount = 0;
-      if (typeof this.storage.saveArtifactRecord === 'function') {
-        for (const relPath of allFiles) {
-          if (relPath.includes('node_modules/') || relPath.startsWith('.git/') || path.basename(relPath).startsWith('.env')) {
-            continue;
-          }
-          try {
-            const fileContent = fs.readFileSync(path.join(this.sandbox.getProjectWorkspace(projectId), relPath), 'utf8');
-            await this.storage.saveArtifactRecord({
-              tenantId: project.tenant_id || 'tenant-default',
-              projectId,
-              filePath: relPath,
-              fileType: 'CODE',
-              content: fileContent,
-              storageBackend: 'POSTGRES_DB',
-              storageKey: `${project.tenant_id || 'tenant-default'}/${projectId}/${relPath}`,
-              retentionPolicy: 'PROJECT_LIFETIME'
-            });
-            persistedArtifactCount++;
-          } catch (artErr) {
-            console.error(`[Orchestrator] Failed to persist artifact ${relPath}:`, artErr.message);
-          }
-        }
-        if (persistedArtifactCount === 0) {
-          throw new Error(`Artifact persistence gate failed for ${projectId}: 0 artifacts persisted to database.`);
-        }
+      // Persist all generated source files with complete count, required file, SHA-256 checksum,
+      // tenant ownership, and database read-back verification (+ controlled recovery).
+      let artifactVerification = null;
+      if (typeof this.storage.saveArtifactRecord !== 'function') {
+        throw new Error(`Artifact persistence gate failed for ${projectId}: storage engine does not support artifact persistence.`);
       }
+
+      const requiredFiles = ['package.json'].filter(req => allFiles.includes(req));
+      artifactVerification = await persistAndVerifyProjectArtifacts({
+        storage: this.storage,
+        sandbox: this.sandbox,
+        projectId,
+        tenantId,
+        jobId,
+        eventBus: this.eventBus,
+        filePaths: allFiles,
+        requiredFiles,
+        maxFileRetries: options.maxArtifactFileRetries ?? 2,
+        retryDelayMs: options.artifactRetryDelayMs ?? 25,
+        maxRecoveryPasses: options.maxArtifactRecoveryPasses ?? 2,
+        recoveryDelayMs: options.artifactRecoveryDelayMs ?? 40
+      });
+
+      if (!artifactVerification?.verified) {
+        throw new Error(`Artifact persistence gate failed for ${projectId}: database read-back verification returned unverified state.`);
+      }
+
+      diagnosticRecord.artifactVerification = {
+        verified: artifactVerification.verified,
+        expectedCount: artifactVerification.expectedCount,
+        persistedCount: artifactVerification.persistedCount,
+        recoveryAttempts: artifactVerification.recoveryAttempts,
+        tenantId: artifactVerification.tenantId
+      };
 
       // Announce preview is ready
       this.eventBus.publish('preview.ready', {
         projectId,
+        tenantId,
         previewUrl: `/api/projects/${projectId}/preview`,
         exportUrl: `/api/projects/${projectId}/export`,
         fileCount: allFiles.length,
+        persistedArtifactCount: artifactVerification.persistedCount,
         testStatus: finalTestPassed ? 'PASSED' : 'FAILED',
         message: finalTestPassed
           ? `Working software preview ready for "${project.name}"`
           : `Software preview generated with detected test failures for "${project.name}"`
       });
 
-      // Production Gate: only request deployment approval if tests passed
+      // Production Gate: only request deployment approval if tests passed AND artifact verification succeeded
       let approval = null;
       const projectFinalStatus = finalTestPassed ? 'READY_FOR_DEPLOYMENT' : 'TESTS_FAILED';
 
-      if (finalTestPassed) {
+      if (finalTestPassed && artifactVerification.verified) {
         approval = await this._requestDeploymentApproval(projectId, project, git);
         dag.markCompleted('STAGE_DEPLOY_REQUEST', {
           tokensUsed: 400,
-          output: { approval, previewUrl: `/api/projects/${projectId}/preview` }
+          output: { approval, previewUrl: `/api/projects/${projectId}/preview`, artifactVerification: diagnosticRecord.artifactVerification }
         });
 
         this.eventBus.publish(BusEvents.APPROVAL_REQUIRED, {
           projectId,
+          tenantId,
           stageId: 'STAGE_DEPLOY_REQUEST',
           approvalId: approval.id,
           message: `Production deployment awaiting explicit human operator sign-off.`
@@ -1034,15 +1064,17 @@ export class Orchestrator {
         previewUrl: `/api/projects/${projectId}/preview`
       };
 
-      this.storage.updateProject(projectId, { status: projectFinalStatus });
+      await this.storage.updateProject(projectId, { status: projectFinalStatus }, tenantId);
 
       this.eventBus.publish('PIPELINE_COMPLETE', {
         projectId,
+        tenantId,
         name: project.name,
         status: projectFinalStatus,
         previewUrl: `/api/projects/${projectId}/preview`,
         exportUrl: `/api/projects/${projectId}/export`,
         fileCount: allFiles.length,
+        persistedArtifactCount: artifactVerification.persistedCount,
         testsPassed: finalTestPassed,
         approvalId: approval?.id || null,
         message: finalTestPassed
@@ -1052,11 +1084,17 @@ export class Orchestrator {
 
       return {
         projectId,
+        tenantId,
         status: projectFinalStatus,
         previewUrl: `/api/projects/${projectId}/preview`,
         exportUrl: `/api/projects/${projectId}/export`,
         files: allFiles,
+        filesCreated: artifactVerification.files,
+        persistedArtifactCount: artifactVerification.persistedCount,
+        artifactVerification,
         testPassed: finalTestPassed,
+        testsPassed: finalTestPassed,
+        totalTokens: 1200 + 1500 + 2400 + 2100 + qaTokens,
         approval,
         coverage: tracker.generateReport(),
         dag: dag.serialize(),
@@ -1065,10 +1103,12 @@ export class Orchestrator {
     } catch (err) {
       const isCancelled = this.pipelineControls[projectId]?.cancelled;
       const finalStatus = isCancelled ? 'CANCELLED' : 'FAILED';
-      this.storage.updateProject(projectId, { status: finalStatus });
+      await this.storage.updateProject(projectId, { status: finalStatus }, tenantId);
       this.eventBus.publish('PIPELINE_ERROR', {
         projectId,
+        tenantId,
         status: finalStatus,
+        code: err.code || 'PIPELINE_ERROR',
         message: err.message
       });
       throw err;
