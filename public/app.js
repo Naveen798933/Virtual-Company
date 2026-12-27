@@ -1382,7 +1382,8 @@
       'FEATURE_BUILD_STARTED', 'REQUIREMENT_LOCKED', 'AUDIT_ITERATION_STARTED',
       'SELF_HEAL_TRIGGERED', 'AUDIT_VERIFIED', 'AUDIT_FAILED', 'AUDIT_BLOCKED', 'AUDIT_COMPLETE',
       'coverage.updated',
-      'job.queued', 'job.started', 'job.progress', 'job.completed', 'job.failed', 'job.retrying', 'job.cancelled'
+      'job.queued', 'job.started', 'job.progress', 'job.completed', 'job.failed', 'job.retrying', 'job.cancelled',
+      'PIPELINE_PAUSED', 'PIPELINE_RESUMED', 'PIPELINE_CANCELLED', 'PIPELINE_ERROR'
     ];
 
     trackedEvents.forEach(evtName => {
@@ -1428,8 +1429,25 @@
     if (tag) tag.textContent = `STAGE: ${currentStageId.replace('STAGE_', '')}`;
   }
 
+  // Stop showing agents as busy once their part of the work is over.
+  function releaseAgents(roles, note = 'Work completed') {
+    EMPLOYEES.forEach(e => {
+      if (roles && !roles.includes(e.role)) return;
+      if (!['working', 'testing', 'meeting'].includes(e.state) && e.status !== 'WORKING') return;
+      Object.assign(e, { status: 'IDLE', state: 'idle', task: note });
+      if (note === 'Work completed') e.completion = 100;
+    });
+  }
+  const RUN_END_NOTES = { PIPELINE_COMPLETE: 'Work completed', 'job.completed': 'Work completed',
+    PIPELINE_ERROR: 'Stopped: build error', 'job.failed': 'Stopped: build error',
+    PIPELINE_CANCELLED: 'Cancelled', 'job.cancelled': 'Cancelled', PIPELINE_PAUSED: 'Paused' };
+
   function handleSSEEvent(eventType, payload) {
     appendTelemetryLog(eventType, payload);
+    if (RUN_END_NOTES[eventType]) releaseAgents(null, RUN_END_NOTES[eventType]);
+    if (eventType === 'review.started') releaseAgents(['PM', 'BA', 'DESIGNER', 'FRONTEND', 'BACKEND', 'DATABASE', 'AI_ENGINEER']);
+    if (eventType === 'test.started') releaseAgents(['CODE_REVIEWER', 'SECURITY']);
+    if (eventType === 'test.passed') releaseAgents(['QA']);
 
     if (eventType === 'meeting.started') {
       state.meetingActive = true;
@@ -1493,13 +1511,14 @@
     } else if (eventType === 'review.started') {
       updateStageStepper('STAGE_REVIEW', 'RUNNING');
       const rev = EMPLOYEES.find(e => e.role === 'CODE_REVIEWER');
-      if (rev) rev.state = 'working';
+      if (rev) Object.assign(rev, { state: 'working', task: 'Reviewing code and security' });
       showCanvasToast('Kaito Tanaka (Code Reviewer) inspecting code quality & security...');
     } else if (eventType === 'test.started') {
       updateStageStepper('STAGE_QA', 'RUNNING');
       const qa = EMPLOYEES.find(e => e.role === 'QA');
       if (qa) {
         qa.state = 'testing';
+        qa.task = 'Running automated tests';
         showCanvasToast('Quinn Sterling running test suite inside sandbox via "node --test"...');
       }
     } else if (eventType === 'SELF_HEAL_TRIGGERED') {
@@ -1595,6 +1614,10 @@
       sound.playAlert();
       showCanvasToast('HUMAN OPERATOR APPROVAL REQUIRED: Production Release Gate');
       fetchStatus();
+    } else if (eventType === 'PIPELINE_ERROR') {
+      document.getElementById('office-stage-tag').textContent = 'STATUS: FAILED';
+      showCanvasToast(`❌ Build failed: ${payload.error || payload.message || 'see the activity log'}`);
+      sound.playAlert();
     } else if (eventType === 'PIPELINE_PAUSED') {
       showCanvasToast('Workflow execution paused by operator');
       document.getElementById('btn-pipeline-pause').style.display = 'none';
