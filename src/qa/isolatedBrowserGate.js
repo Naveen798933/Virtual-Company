@@ -8,16 +8,18 @@ const URL = 'http://127.0.0.1:3001/';
 const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'];
 export const browserRunnerSource = String.raw`
 import fs from 'node:fs/promises';
-import {chromium as playwright} from 'playwright-core';
-import chromium from '@sparticuz/chromium';
-const plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
+import {fileURLToPath} from 'node:url';
+let plan=[];
 const origin='http://127.0.0.1:3001/';
 const failures=[], evidence=[];
 let browser, staticHttpServer, launched=false;
 try {
+  plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
+  const {chromium:playwright}=await import('playwright-core');
+  const {default:chromium}=await import('@sparticuz/chromium');
   if(process.env.SYNAPSE_QA_STATIC==='1'){
     const {startStaticServer}=await import('./static.mjs');
-    staticHttpServer=await startStaticServer('/vercel/sandbox/workspace/public');
+    staticHttpServer=await startStaticServer(fileURLToPath(new URL('../workspace/public',import.meta.url)).replace(/\/$/,''));
   }
   browser=await playwright.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--no-proxy-server'],headless:true});
   launched=true;
@@ -121,7 +123,14 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs'],env:{SYNAPSE_QA_STATIC:dynamic?'0':'1'},timeoutMs:70_000});
     const stdout=String(await result.stdout());
     const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
-    if(!marker)return fail('Browser process did not produce verification evidence (exit '+result.exitCode+')');
+    if(!marker){
+      const stderr=String(await result.stderr().catch(()=>'')); 
+      // Only expose classified runtime errors, never raw stderr from a child process.
+      const knownCodes=['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_INVALID_ARG_TYPE','ERR_UNKNOWN_FILE_EXTENSION','EACCES','ENOENT','ENOMEM','EADDRINUSE','SIGKILL','SIGSEGV','SyntaxError','TypeError','ReferenceError'];
+      const code=knownCodes.find(token=>stderr.includes(token));
+      const library=/error while loading shared libraries/i.test(stderr)?'missing Chromium shared library':null;
+      return fail('Browser process did not produce verification evidence (exit '+result.exitCode+(code||library?', '+(code||library):'')+')');
+    }
     const report=JSON.parse(marker.slice('SYNAPSE_BROWSER_RESULT '.length));
     return {...report,passed:result.exitCode===0&&report.passed===true};
   }catch(err){return fail('Isolated browser unavailable at '+runnerErrorLabel(err,stage));}

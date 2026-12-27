@@ -93,3 +93,41 @@ test('static browser gate invokes one trusted runner with egress denied and no g
  const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});
  assert.equal(result.passed,true);assert.equal(cmds.length,2);assert.equal(cmds[1].env.SYNAPSE_QA_STATIC,'1');assert.deepEqual(sequence,['deny','write','write','stop']);
 });
+
+import {preparePipelineTask} from '../src/core/orchestrator.js';
+test('pipeline retry reuses and resets only the same tenant/project task',async()=>{
+ const task={id:'p-task-qa',title:'QA',role:'QA',stage:'STAGE_QA'};
+ let existing=null,created=0,updated=0;
+ const storage={
+  getTask:async(id,tenant)=>{assert.equal(id,task.id);assert.equal(tenant,'t');return existing;},
+  createTask:async(data)=>{created++;return existing={id:data.id,tenant_id:data.tenantId,project_id:data.projectId,stage:data.stage,status:'PENDING'};},
+  updateTask:async(id,patch,tenant)=>{updated++;assert.equal(id,task.id);assert.equal(tenant,'t');assert.equal(patch.tokensUsed,0);return {...existing,...patch};}
+ };
+ await preparePipelineTask(storage,task,'t','p');
+ existing.status='FAILED';
+ assert.equal((await preparePipelineTask(storage,task,'t','p')).status,'PENDING');
+ assert.equal(created,1);assert.equal(updated,1);
+ existing.tenant_id='other';
+ await assert.rejects(preparePipelineTask(storage,task,'t','p'),/ownership mismatch/);
+ assert.equal(updated,1);
+});
+
+test('trusted browser runner records module import failures as structured QA evidence',async()=>{
+ const {browserRunnerSource}=await import('../src/qa/isolatedBrowserGate.js');
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'qa-import-failure-'));
+ try{
+  await writeFile(join(dir,'runner.mjs'),browserRunnerSource);
+  await writeFile(join(dir,'plan.json'),JSON.stringify(plan));
+  const res=spawnSync(process.execPath,[join(dir,'runner.mjs')],{encoding:'utf8',timeout:10000});
+  assert.equal(res.status,1);
+  const marker=res.stdout.split('\n').find(line=>line.startsWith('SYNAPSE_BROWSER_RESULT '));
+  assert.ok(marker,res.stderr);
+  const report=JSON.parse(marker.slice('SYNAPSE_BROWSER_RESULT '.length));
+  assert.equal(report.passed,false);assert.equal(report.browserRuntimeVerified,false);
+  assert.match(report.failures[0],/Browser runtime:/);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

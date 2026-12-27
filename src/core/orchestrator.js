@@ -25,6 +25,27 @@ import { persistAndVerifyProjectArtifacts } from '../artifacts/index.js';
 
 const MAX_SELF_HEAL_ATTEMPTS = 3;
 
+// Reuse a project's own deterministic task IDs when a failed run is retried.
+export async function preparePipelineTask(storage, task, tenantId, projectId) {
+  const existing = await storage.getTask(task.id, tenantId);
+  if (existing) {
+    if (existing.tenant_id !== tenantId || existing.project_id !== projectId) {
+      throw new Error('Task ownership mismatch');
+    }
+    const reset = await storage.updateTask(task.id, {
+      title: task.title, assignedAgent: task.role, stage: task.stage,
+      status: 'PENDING', tokensUsed: 0
+    }, tenantId);
+    if (!reset) throw new Error('Existing task could not be reset');
+    return reset;
+  }
+  return storage.createTask({
+    id: task.id, tenantId, projectId, title: task.title,
+    assignedAgent: task.role, stage: task.stage
+  });
+}
+
+
 /**
  * Orchestrator: the central brain of the AI Virtual Software House.
  * Coordinates LLM calls, agent dispatch, DAG execution, self-healing loops,
@@ -695,14 +716,7 @@ export class Orchestrator {
       for (const t of taskDefs) {
         if (teamRoles.includes(t.role) || ['PM', 'ARCHITECT', 'BACKEND', 'FRONTEND', 'QA', 'DEVOPS'].includes(t.role)) {
           try {
-            const created = await this.storage.createTask({
-              id: t.id,
-              tenantId,
-              projectId,
-              title: t.title,
-              assignedAgent: t.role,
-              stage: t.stage
-            });
+            const created = await preparePipelineTask(this.storage, t, tenantId, projectId);
             tasks.push(created);
             diagnosticRecord.agentTasks.push({ id: t.id, title: t.title, role: t.role, stage: t.stage });
           } catch (taskErr) {
