@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { SSRFGuard, DependencyGuard } from '../deploy/ssrfGuard.js';
 import { restoreProjectWorkspace } from '../artifacts/index.js';
+import { applyPreviewAssetBase } from './previewPaths.js';
 
 export const PREVIEW_SECURITY_HEADERS = {
   'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob: https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
@@ -601,7 +602,7 @@ export class PreviewManager {
         };
 
         if (ext === '.html' || isHtmlRoute) {
-          const injected = this._injectBridgeScript(content, projectId);
+          const injected = this._injectBridgeScript(applyPreviewAssetBase(content, projectId, targetFile), projectId);
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
             ...PREVIEW_SECURITY_HEADERS,
