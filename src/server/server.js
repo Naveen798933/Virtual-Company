@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import url from 'node:url';
 
-import { StorageEngine } from '../storage/db.js';
+import { StorageEngine, MigrationRunner, sanitizeConnectionString } from '../storage/db.js';
 import { BudgetManager, BudgetExceededError } from '../budget/budgetManager.js';
 import { SandboxExecutor, SecurityError } from '../sandbox/sandboxExecutor.js';
 import { ApprovalManager, GatedActions, ApprovalRequiredError } from '../approval/approvalManager.js';
@@ -2427,6 +2427,13 @@ export class VirtualHouseServer {
 
   async start() {
     if (this.storage.isPostgres) {
+      // Production startup must initialize the durable schema before accepting requests.
+      // Injected test storage remains under the test harness's control.
+      if (this.ownsStorage && process.env.NODE_ENV === 'production') {
+        await this.storage.pg.testConnection();
+        const result = await new MigrationRunner(this.storage.pg).migrateUp();
+        this.logger.info('PostgreSQL schema ready', { appliedMigrations: result.appliedCount });
+      }
       try {
         await this.initDefaultProject();
       } catch (err) {
@@ -2524,5 +2531,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve('src/serve
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-  srv.start();
+  srv.start().catch(async (err) => {
+    rootLogger.error('Server startup failed', { error: sanitizeConnectionString(err?.message || String(err)) });
+    await srv.stop().catch(() => {});
+    process.exit(1);
+  });
 }
