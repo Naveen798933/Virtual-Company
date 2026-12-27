@@ -1691,6 +1691,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/run-tests$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         await this.ensureProjectWorkspaceRestored(projectId, req.user?.tenantId || req.tenantId || req.headers?.['x-tenant-id'] || null);
         const runResult = await this.sandbox.executeCommand(projectId, 'node --test', {
           agentRole: 'QA',
@@ -1923,6 +1924,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/start$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         const project = await this.storage.getProject(projectId);
         if (!project) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Project not found' })); return; }
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'];
@@ -1945,6 +1947,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/restart$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         const session = await this.previewManager.restartSession(projectId);
         this._broadcastSSE('PREVIEW_RESTARTED', { projectId, status: session.status });
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1954,6 +1957,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/stop$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         await this.previewManager.stopSession(projectId);
         this._broadcastSSE('PREVIEW_STOPPED', { projectId });
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1963,6 +1967,7 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/cleanup$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         const result = await this.previewManager.cleanupSession(projectId);
         this._broadcastSSE('PREVIEW_CLEANED', { projectId });
         res.writeHead(200, { 'Content-Type': 'application/json' });

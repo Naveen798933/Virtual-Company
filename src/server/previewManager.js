@@ -9,6 +9,7 @@ import { restoreProjectWorkspace } from '../artifacts/index.js';
 import { applyPreviewAssetBase } from './previewPaths.js';
 import { createIsolatedPreview } from '../sandbox/vercelRunner.js';
 import { createDynamicPreview } from '../sandbox/dynamicPreview.js';
+import { canStartPreview } from './previewQuota.js';
 
 export const PREVIEW_SECURITY_HEADERS = {
   'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob: https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
@@ -508,6 +509,10 @@ export class PreviewManager {
       try {
         if (!session.remotePreview || session.remotePreview.expiresAt <= Date.now()) {
           if (!session.remoteStarting) {
+            if (!canStartPreview(this.sessions, session)) {
+              res.writeHead(429, {'Content-Type':'application/json','Cache-Control':'no-store','Retry-After':'30'});
+              res.end(JSON.stringify({error:'Preview capacity reached. Please retry shortly.'})); return;
+            }
             session.remoteStarting = (async()=>{
               if (session.remotePreview) await session.remotePreview.stop().catch(()=>{});
               const createPreview=['node-server','express'].includes(session.runtimeType)?createDynamicPreview:createIsolatedPreview;
