@@ -1185,7 +1185,7 @@
 
   // --- SERVER-SENT EVENTS (SSE) STREAMING ---------------------------------
   function connectSSE() {
-    const sse = new EventSource('/api/stream');
+    const sse = window.SynapseAuth?.openEventStream('/api/stream') || new EventSource('/api/stream');
 
     sse.onmessage = (e) => {
       handleSSEEvent('message', e.data);

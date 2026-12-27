@@ -542,7 +542,57 @@
     } catch (_) {}
   }
 
+
+  // EventSource cannot send a bearer header. Use a fetch stream rather than placing
+  // credentials in the URL. Close the old stream immediately on a session change.
+  function openEventStream(url) {
+    const listeners = new Map();
+    const stream = { onmessage: null, onerror: null,
+      addEventListener(name, listener) {
+        if (!listeners.has(name)) listeners.set(name, []);
+        listeners.get(name).push(listener);
+      },
+      close() { closed = true; controller?.abort(); clearTimeout(retry); window.removeEventListener('synapse:auth-changed', restart); }
+    };
+    let closed = false, controller = null, retry = null, attempt = 0;
+    async function run() {
+      if (closed) return;
+      const ownAttempt = ++attempt;
+      const local = new AbortController();
+      controller = local;
+      try {
+        const token = getToken();
+        const response = await nativeFetch(url, { signal: local.signal, headers: token ? { Authorization: 'Bearer ' + token } : {} });
+        if (response.status === 401) return; // resume on the next successful sign-in
+        if (!response.ok || !response.body) throw new Error('Stream unavailable');
+        const reader = response.body.getReader(), decoder = new TextDecoder();
+        let buffer = '';
+        while (!closed && ownAttempt === attempt) {
+          const {value, done} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream:true});
+          let boundary;
+          while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+            const frame = buffer.slice(0,boundary); buffer = buffer.slice(boundary+2);
+            const lines = frame.split('\n'), type = lines.find(l=>l.startsWith('event:'))?.slice(6).trim() || 'message';
+            const data = lines.filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\n');
+            if (!data) continue;
+            const event = {data,type};
+            if (type === 'message') stream.onmessage?.(event);
+            for (const fn of listeners.get(type) || []) fn(event);
+          }
+        }
+      } catch (err) { if (err.name !== 'AbortError') stream.onerror?.(err); }
+      if (!closed && ownAttempt === attempt) retry = setTimeout(run, 4000);
+    }
+    function restart() { attempt++; controller?.abort(); clearTimeout(retry); run(); }
+    window.addEventListener('synapse:auth-changed', restart);
+    run();
+    return stream;
+  }
+
   window.SynapseAuth = {
+    openEventStream,
     openModal,
     closeModal,
     logout: handleLogout,

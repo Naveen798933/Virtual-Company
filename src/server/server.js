@@ -213,6 +213,7 @@ export class VirtualHouseServer {
 
     // SSE Subscribers (all connected dashboard clients)
     this.sseClients = new Set();
+    this.projectTenantScopes = new Map();
     this.activePipelines = new Map();
 
     // Forward EventBus events to SSE stream
@@ -288,7 +289,12 @@ export class VirtualHouseServer {
   _broadcastSSE(eventType, data) {
     const sanitized = this._sanitizeForPublicBroadcast(data);
     const payload = `event: ${eventType}\ndata: ${JSON.stringify(sanitized)}\n\n`;
+    const projectId = data?.projectId || data?.project_id || (eventType === 'PROJECT_CREATED' ? data?.id : null);
+    const declaredTenant = data?.tenantId || data?.tenant_id || null;
+    if (projectId && declaredTenant) this.projectTenantScopes.set(projectId, declaredTenant);
+    const eventTenant = declaredTenant || (projectId ? this.projectTenantScopes.get(projectId) : null);
     for (const client of this.sseClients) {
+      if (this.authEnabled && (!eventTenant || eventTenant !== client.tenantScope)) continue;
       try { client.write(payload); }
       catch (_) { this.sseClients.delete(client); }
     }
@@ -446,6 +452,17 @@ export class VirtualHouseServer {
       req.user = { id: 'usr-default', tenantId: headerTenant || 'tenant-default', role: SystemRoles.DEVELOPER, email: 'dev@pulse.local' };
     }
 
+    // Authenticate operational API requests and bind tenant scope to the verified token.
+    if (this.authEnabled && req.user) req.tenantId = req.user.tenantId;
+    const publicApi = new Set(['/api/health', '/api/billing/webhook', '/api/artifacts/download',
+      '/api/auth/register', '/api/auth/login', '/api/auth/refresh',
+      '/api/auth/password-reset/request', '/api/auth/password-reset/confirm',
+      '/api/v2/system/health', '/api/v2/auth/sso/login', '/api/v2/auth/sso/callback']);
+    if (process.env.NODE_ENV !== 'production') publicApi.add('/api/admin/bootstrap');
+    if (this.authEnabled && pathname.startsWith('/api/') && !publicApi.has(pathname)) {
+      if (!this.authMiddleware.requireAuth(req, res)) return;
+    }
+
     // CSRF Protection on state-modifying requests when auth is enabled and not an auth or webhook route
     if (this.authEnabled && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method) && !pathname.startsWith('/api/auth/') && pathname !== '/api/billing/webhook') {
       if (!this.authMiddleware.verifyCsrf(req, res)) return;
@@ -453,6 +470,7 @@ export class VirtualHouseServer {
 
     // SSE Stream — replay recent history then subscribe
     if (pathname === '/api/stream') {
+      res.tenantScope = this.authEnabled ? req.user?.tenantId : null;
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
@@ -461,7 +479,8 @@ export class VirtualHouseServer {
       res.write(': heartbeat\n\n');
 
       // Replay recent bus history to newly connected client (sanitize before sending)
-      const history = this.eventBus.getHistory(30);
+      // Never send global event history to a tenant-scoped session.
+      const history = this.authEnabled ? [] : this.eventBus.getHistory(30);
       history.forEach(evt => {
         const sanitized = this._sanitizeForPublicBroadcast(evt.payload);
         res.write(`event: ${evt.type}\ndata: ${JSON.stringify(sanitized)}\n\n`);
@@ -473,6 +492,11 @@ export class VirtualHouseServer {
     }
 
     try {
+      // Gate every project resource (including legacy diagnostics/coverage/preview handlers).
+      const projectPath = pathname.match(/^\/api\/projects\/([^/]+)(?:\/|$)/);
+      if (this.authEnabled && projectPath && projectPath[1] !== 'autonomous') {
+        if (!(await this.authMiddleware.requireProjectAccess(req, res, projectPath[1], Permissions.PROJECT_READ))) return;
+      }
       // ── Version 2.0 Enterprise REST Routes ───────────────────────────────
       if (pathname.startsWith('/api/v2/')) {
         const isPublicV2 =
@@ -664,7 +688,8 @@ export class VirtualHouseServer {
           email: body.email,
           password: body.password,
           name: body.name,
-          tenantId: body.tenantId || 'tenant-default',
+          // Public production signup creates a private organization; callers cannot join another tenant by supplying its ID.
+          tenantId: process.env.NODE_ENV === 'production' ? `tenant-${crypto.randomUUID()}` : (body.tenantId || 'tenant-default'),
           role: safeRole,
           ipAddress: clientIp,
           userAgent
@@ -769,6 +794,7 @@ export class VirtualHouseServer {
       }
 
       if (pathname === '/api/admin/bootstrap' && method === 'POST') {
+        if (this.authEnabled && process.env.NODE_ENV === 'production' && !this.authMiddleware.requirePermission(req, res, Permissions.PLATFORM_ADMIN)) return;
         const body = await this.readJsonBody(req);
         const result = await this.authManager.bootstrapPlatformAdmin({
           email: body.email,
@@ -845,7 +871,8 @@ export class VirtualHouseServer {
       // ── Status ──────────────────────────────────────────────────────────
       if (pathname === '/api/status' && method === 'GET') {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PROJECT_READ)) return;
-        const projects = await this.storage.listProjects();
+        const listScope = this.authEnabled && req.user.role !== SystemRoles.PLATFORM_ADMIN ? req.user.tenantId : null;
+        const projects = await this.storage.listProjects(listScope);
         const activeProject = projects[0] || null;
         let budgetSummary = null, pendingApprovals = [], auditLogs = [], files = [], dag = null, gitLog = [];
 
@@ -891,7 +918,8 @@ export class VirtualHouseServer {
       if (pathname === '/api/projects' && method === 'GET') {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PROJECT_READ)) return;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(await this.storage.listProjects()));
+        const listScope = this.authEnabled && req.user.role !== SystemRoles.PLATFORM_ADMIN ? req.user.tenantId : null;
+        res.end(JSON.stringify(await this.storage.listProjects(listScope)));
         return;
       }
 
@@ -1021,6 +1049,7 @@ export class VirtualHouseServer {
 
       // ── Retention Policy Cleanup ──────────────────────────────────────────
       if (pathname === '/api/artifacts/cleanup' && method === 'POST') {
+        if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PLATFORM_ADMIN)) return;
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PROJECT_DELETE)) return;
 
         try {
@@ -1554,7 +1583,7 @@ export class VirtualHouseServer {
       // ── Persistent Audit Report & History ────────────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/audit-report$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
-        const latestRun = this.storage.getLatestBuildRun(projectId);
+        const latestRun = await this.storage.getLatestBuildRun(projectId);
         if (latestRun) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(latestRun.report || latestRun));
@@ -1610,7 +1639,7 @@ export class VirtualHouseServer {
       if (pathname.match(/^\/api\/projects\/([^/]+)\/build-runs$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
         const limit = safeLimit(query.limit, 20);
-        const runs = this.storage.listBuildRuns(projectId, limit);
+        const runs = await this.storage.listBuildRuns(projectId, limit);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(runs));
         return;
@@ -1618,12 +1647,13 @@ export class VirtualHouseServer {
 
       if (pathname.match(/^\/api\/build-runs\/([^/]+)$/) && method === 'GET') {
         const runId = pathname.split('/')[3];
-        const run = this.storage.getBuildRun(runId);
+        const run = await this.storage.getBuildRun(runId);
         if (!run) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Build run not found' }));
           return;
         }
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, run.project_id || run.projectId, Permissions.BUILD_READ))) return;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(run));
         return;
@@ -1826,6 +1856,7 @@ export class VirtualHouseServer {
       if (pathname === '/api/approvals' && method === 'GET') {
         const projectId = query.projectId;
         if (!projectId) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Missing projectId' })); return; }
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.PROJECT_READ))) return;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(await this.storage.listApprovals(projectId)));
         return;
@@ -1834,6 +1865,11 @@ export class VirtualHouseServer {
       if (pathname.match(/^\/api\/approvals\/([^/]+)\/(resolve|decide)$/) && method === 'POST') {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.APPROVAL_DECIDE)) return;
         const approvalId = pathname.split('/')[3];
+        if (this.authEnabled) {
+          const approval = await this.storage.getApproval(approvalId);
+          if (!approval) { res.writeHead(404); res.end(); return; }
+          if (!(await this.authMiddleware.requireProjectAccess(req, res, approval.project_id, Permissions.APPROVAL_DECIDE))) return;
+        }
         const body = await this.readJsonBody(req);
         const rawDec = (body.decision || '').toUpperCase();
         const decision = rawDec === 'APPROVED' ? 'APPROVE' : (rawDec === 'REJECTED' ? 'REJECT' : rawDec);
@@ -1984,6 +2020,7 @@ export class VirtualHouseServer {
       }
 
       if (pathname.match(/^\/api\/projects\/([^/]+)\/deploy$/) && method === 'POST') {
+        if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PLATFORM_ADMIN)) return;
         const projectId = pathname.split('/')[3];
         const body = await this.readJsonBody(req);
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'] || 'tenant-default';
@@ -2215,12 +2252,17 @@ export class VirtualHouseServer {
       if (pathname === '/api/office/action' && method === 'POST') {
         const body = await this.readJsonBody(req);
         const { action, agentRole, targetRole, payload, projectId } = body;
+        if (this.authEnabled && (!projectId || !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.PROJECT_READ)))) {
+          if (!projectId) { res.writeHead(400); res.end(JSON.stringify({ error: 'projectId required' })); }
+          return;
+        }
 
         this.eventBus.publish(action || 'OFFICE_ACTION', {
+          ...payload,
           projectId: projectId || ((await this.storage.listProjects())[0]?.id),
           agentRole,
           targetRole,
-          ...payload,
+          tenantId: req.user?.tenantId,
           timestamp: new Date().toISOString()
         });
 

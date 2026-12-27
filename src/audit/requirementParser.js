@@ -20,7 +20,8 @@ export class RequirementParser {
 
     const domain = RequirementParser.detectDomain(raw);
     const featureName = RequirementParser.extractFeatureName(raw, domain);
-    const rawRequirements = RequirementParser.extractRequirements(raw, domain);
+    const scoped = projectContext.strictScope === true || RequirementParser.hasExplicitConstraints(raw);
+    const rawRequirements = scoped ? RequirementParser.extractLiteralRequirements(raw) : RequirementParser.extractRequirements(raw, domain);
     const explicitRequirements = rawRequirements.map((req, idx) => ({
       ...req,
       targetFile: RequirementParser.normalizeTargetFile(req.targetFile, req.category),
@@ -36,9 +37,9 @@ export class RequirementParser {
         acceptanceCriteria: 'Automated test runner executes with exit code 0.'
       });
     }
-    const explicitExclusions = RequirementParser.extractExclusions(raw, domain);
-    const acceptanceCriteria = RequirementParser.extractAcceptanceCriteria(raw, domain, explicitRequirements);
-    const expectedRoutes = RequirementParser.extractExpectedRoutes(domain, raw);
+    const explicitExclusions = scoped ? RequirementParser.literalExclusions(raw) : RequirementParser.extractExclusions(raw, domain);
+    const acceptanceCriteria = scoped ? explicitRequirements.map(r => r.acceptanceCriteria) : RequirementParser.extractAcceptanceCriteria(raw, domain, explicitRequirements);
+    const expectedRoutes = scoped ? ['/'] : RequirementParser.extractExpectedRoutes(domain, raw);
     const allowedFiles = RequirementParser.extractAllowedFiles(domain, projectContext);
 
     const lockId = `lock-${crypto.randomUUID().slice(0, 8)}`;
@@ -68,8 +69,62 @@ export class RequirementParser {
       expectedRoutes,
       allowedFiles,
       traceabilityMatrix,
-      isLocked: true
+      isLocked: true,
+      source: scoped ? 'PROMPT_SCOPED_FALLBACK' : 'SEMANTIC_TEMPLATE',
+      scopeMode: scoped ? 'EXACT_PROMPT' : 'STANDARD'
     };
+  }
+
+
+  static hasExplicitConstraints(text) {
+    return /\b(?:offline|localstorage|client[- ]side only|browser[- ]only|vanilla javascript|no (?:login|auth(?:entication)?|server|backend|external|payments?|database|api|network)|without (?:login|auth(?:entication)?|server|backend|external|payments?|database|api|network))\b/i.test(text);
+  }
+
+  static promptClauses(text) {
+    return text.replace(/\r\n/g, '\n').split(/\n+|(?<=[.!?])\s+/)
+      .map(s => s.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter(Boolean);
+  }
+
+  static isNegativeClause(s) {
+    return /^(?:no\b|do not\b|don't\b|never\b|without\b|exclude\b|avoid\b|must not\b)/i.test(s);
+  }
+
+  static literalExclusions(text) {
+    return [...new Set([
+      ...RequirementParser.promptClauses(text).filter(RequirementParser.isNegativeClause),
+      'Do not add unspecified features or substitute a template for the requested solution.',
+      'Do not delete unrelated files or bypass security and deployment approval.'
+    ])];
+  }
+
+  static extractLiteralRequirements(text) {
+    const clauses = RequirementParser.promptClauses(text).filter(s => !RequirementParser.isNegativeClause(s));
+    return (clauses.length ? clauses : [text]).map((clause, idx) => ({
+      id: 'REQ-' + String(idx + 1).padStart(3, '0'),
+      category: /\btests?\b/i.test(clause) ? 'TESTING' : 'FUNCTIONAL',
+      text: clause,
+      targetFile: /\btests?\b/i.test(clause) ? 'tests/api.test.js' : 'public/index.html',
+      acceptanceCriteria: 'Verify the exact behavior and constraints: ' + clause
+    }));
+  }
+
+  // Repair only literal control characters inside quoted JSON strings.
+  static parseJsonObject(raw) {
+    let text = String(raw || '').trim().replace(/^\x60+json\s*/i, '').replace(/^\x60+\s*/, '').replace(/\s*\x60+$/, '').trim();
+    const first = text.indexOf('{'), last = text.lastIndexOf('}');
+    if (first < 0 || last < first) throw new Error('Model did not return a complete JSON object');
+    text = text.slice(first, last + 1);
+    try { return JSON.parse(text); } catch (_) {}
+    let out = '', inString = false, escaped = false;
+    for (const ch of text) {
+      if (escaped) { out += ch; escaped = false; continue; }
+      if (inString && ch === '\\') { out += ch; escaped = true; continue; }
+      if (ch === '"') { inString = !inString; out += ch; continue; }
+      if (inString && ch.charCodeAt(0) < 32) {
+        out += '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0');
+      } else out += ch;
+    }
+    return JSON.parse(out);
   }
 
   /**
@@ -117,21 +172,21 @@ Respond with ONLY a raw JSON object (no markdown backticks, no extra text) match
         systemPrompt,
         userMessage: `Analyze this complete prompt:\n\n${raw}`,
         temperature: 0.2,
-        timeoutMs: projectContext.timeoutMs || 30000
+        timeoutMs: projectContext.timeoutMs || 30000,
+        maxOutputTokens: 4096,
+        responseMimeType: 'application/json'
       });
 
-      let jsonStr = result.text.trim();
-      if (jsonStr.startsWith('```json')) jsonStr = jsonStr.slice(7);
-      if (jsonStr.startsWith('```')) jsonStr = jsonStr.slice(3);
-      if (jsonStr.endsWith('```')) jsonStr = jsonStr.slice(0, -3);
-      jsonStr = jsonStr.trim();
-
-      const jsonMatch = jsonStr.match(/\{[\s\S]*\}/);
-      if (jsonMatch) jsonStr = jsonMatch[0];
-      jsonStr = jsonStr.replace(/,\s*([}\]])/g, '$1');
-
-      const parsed = JSON.parse(jsonStr);
-
+      if (result.simulated || /simulation/i.test(result.provider || '')) throw new Error('Live requirement analysis unavailable');
+      const parsed = RequirementParser.parseJsonObject(result.text);
+      if (!Array.isArray(parsed.requirements) || parsed.requirements.some(r => typeof r?.text !== 'string' || !r.text.trim())) {
+        throw new Error('Invalid requirement schema');
+      }
+      // The original prompt remains authoritative when the user specifies exact constraints.
+      if (RequirementParser.hasExplicitConstraints(raw)) {
+        const locked = RequirementParser.parse(raw, { ...projectContext, strictScope: true });
+        return { ...locked, source: 'GEMINI_ANALYSIS_PROMPT_LOCK', modelAnalysis: 'structured_response_received' };
+      }
       if (parsed && Array.isArray(parsed.requirements) && parsed.requirements.length > 0) {
         const lockId = `lock-${crypto.randomUUID().slice(0, 8)}`;
         const buildRunId = `run-${crypto.randomUUID().slice(0, 8)}`;
@@ -163,9 +218,7 @@ Respond with ONLY a raw JSON object (no markdown backticks, no extra text) match
           });
         }
 
-        const explicitExclusions = Array.isArray(parsed.exclusions) && parsed.exclusions.length > 0
-          ? parsed.exclusions
-          : RequirementParser.extractExclusions(raw, domain);
+        const explicitExclusions = [...new Set([...RequirementParser.literalExclusions(raw), ...(Array.isArray(parsed.exclusions) ? parsed.exclusions.filter(x => typeof x === 'string') : [])])];
 
         const acceptanceCriteria = explicitRequirements.map(r => r.acceptanceCriteria);
 
@@ -201,7 +254,7 @@ Respond with ONLY a raw JSON object (no markdown backticks, no extra text) match
       console.warn(`[RequirementParser] LLM analysis fallback to semantic parser: ${err.message}`);
     }
 
-    return RequirementParser.parse(raw, projectContext);
+    return RequirementParser.parse(raw, { ...projectContext, strictScope: true });
   }
 
   /**

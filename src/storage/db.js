@@ -602,8 +602,8 @@ export class StorageEngine {
     if (this.isPostgres) {
       return this.pg.listProjects(tenantId);
     }
-    const stmt = this.db.prepare(`SELECT * FROM projects ORDER BY created_at DESC`);
-    return stmt.all();
+    if (tenantId) return this.db.prepare(`SELECT * FROM projects WHERE tenant_id = ? ORDER BY created_at DESC`).all(tenantId);
+    return this.db.prepare(`SELECT * FROM projects ORDER BY created_at DESC`).all();
   }
 
   updateProject(id, updates, tenantId = null) {

@@ -897,15 +897,11 @@ export class Orchestrator {
           errorSnippet: errorSnippet.slice(0, 300)
         });
 
-        // Self-healing: synthesize verified requirement-driven code to fix test failures
-        const healed = this.synthesizer._synthesizeRequirementDriven(
-          project.name,
-          project.description,
-          synthesized.domain,
-          'Web Application',
-          reqLock,
-          synthesized.team || ['PM', 'ARCHITECT', 'BACKEND', 'FRONTEND', 'QA', 'DEVOPS']
-        );
+        // Re-ask the live model with the original locked scope and concrete test error.
+        // Never replace a failed live build with a canned domain template.
+        const healed = synthesized.liveGeneration
+          ? await this.synthesizer.synthesizeProject(project.name, project.description, options.appType || 'Web Application', reqLock, this.llm, errorSnippet)
+          : this.synthesizer._synthesizeRequirementDriven(project.name, project.description, synthesized.domain, 'Web Application', reqLock, synthesized.team || ['PM', 'ARCHITECT', 'BACKEND', 'FRONTEND', 'QA', 'DEVOPS']);
         for (const f of healed.files) {
           this.sandbox.writeFileSafely(projectId, f.path, f.content);
         }

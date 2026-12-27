@@ -123,7 +123,7 @@ export class AuthMiddleware {
       return true;
     }
 
-    const project = this.storage.getProject(projectId);
+    const project = await this.storage.getProject(projectId);
     if (!project) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: `Project "${projectId}" not found`, code: 'NOT_FOUND' }));

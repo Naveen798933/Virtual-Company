@@ -251,7 +251,7 @@ class PulseV2App {
 
   connectTelemetry() {
     // SSE fallback or live stream
-    const evtSource = new EventSource('/api/stream');
+    const evtSource = window.SynapseAuth?.openEventStream('/api/stream') || new EventSource('/api/stream');
     evtSource.onmessage = (event) => {
       // Stream updates into real-time diff or status
     };

@@ -110,6 +110,7 @@ const SYSTEM_ROLE_PERMISSIONS = {
   ]),
 
   [SystemRoles.DEVELOPER]: new Set([
+    Permissions.PROJECT_CREATE,
     Permissions.PROJECT_READ,
     Permissions.PROJECT_EXPORT,
     Permissions.PROJECT_MEMBERS_READ,

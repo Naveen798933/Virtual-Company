@@ -115,7 +115,8 @@ export class ModelGateway {
     timeoutMs = 25000,
     maxOutputTokens = 8192,
     domain = 'GENERAL',
-    model = null
+    model = null,
+    responseMimeType = null
   }) {
     const startTime = Date.now();
 
@@ -153,6 +154,7 @@ export class ModelGateway {
           timeoutMs,
           maxOutputTokens,
           model,
+          responseMimeType,
           domain: targetDomain
         });
 
