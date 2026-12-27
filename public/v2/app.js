@@ -142,7 +142,15 @@ class PulseV2App {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, limit: 5 })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = res.status === 401
+          ? 'Sign in required to search organizational memory.'
+          : (data.error || `Search failed (HTTP ${res.status})`);
+        container.innerHTML = `<p class="placeholder-text" style="color: #fbbf24;">${msg}</p>`;
+        if (res.status === 401 && window.SynapseAuth) window.SynapseAuth.openModal('login');
+        return;
+      }
       if (!data.results || data.results.length === 0) {
         container.innerHTML = '<p class="placeholder-text">No matching memories found for this query.</p>';
         return;
@@ -177,7 +185,15 @@ class PulseV2App {
           ]
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !Array.isArray(data.steps)) {
+        const msg = res.status === 401
+          ? 'Sign in required to run Browser QA.'
+          : (data.error || `Browser QA unavailable (HTTP ${res.status})`);
+        stepList.innerHTML = `<li style="color: #fbbf24;">${msg}</li>`;
+        if (res.status === 401 && window.SynapseAuth) window.SynapseAuth.openModal('login');
+        return;
+      }
 
       stepList.innerHTML = data.steps.map(s => `
         <li style="color: ${s.status === 'PASSED' ? '#10b981' : '#f43f5e'};">
@@ -199,7 +215,15 @@ class PulseV2App {
 
     try {
       const res = await fetch('/api/v2/security/audit-chain/verify');
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        badge.className = 'glow-button warning';
+        badge.textContent = res.status === 401
+          ? 'Sign in required to verify audit chain'
+          : (data.error || `Verification failed (HTTP ${res.status})`);
+        if (res.status === 401 && window.SynapseAuth) window.SynapseAuth.openModal('login');
+        return;
+      }
       if (data.valid) {
         badge.className = 'agent-status-badge';
         badge.textContent = `✔ Unbroken Hash Chain (${data.totalEntries} entries verified)`;

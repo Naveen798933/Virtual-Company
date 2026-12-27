@@ -1,0 +1,302 @@
+/* Synapse / Pulse — Glassmorphic Auth Pill & Session Modal */
+
+.auth-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  white-space: nowrap;
+}
+
+.auth-nav-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(56, 189, 248, 0.75);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+}
+
+.auth-nav-btn.auth-required {
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+  background: rgba(120, 53, 15, 0.32);
+}
+
+.auth-nav-btn.auth-signed-in {
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #d1fae5;
+  background: rgba(6, 78, 59, 0.28);
+}
+
+.auth-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.auth-nav-btn.auth-required .auth-status-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.8);
+}
+
+.auth-nav-btn.auth-signed-in .auth-status-dot {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+}
+
+.auth-role-chip {
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 9px;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #a7f3d0;
+}
+
+/* Modal overlay */
+.synapse-auth-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.synapse-auth-overlay.hidden {
+  display: none;
+}
+
+.synapse-auth-modal {
+  width: min(420px, 95vw);
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.96), rgba(9, 13, 28, 0.98));
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 18px;
+  box-shadow: 0 28px 80px -20px rgba(0, 0, 0, 0.85), 0 0 40px -12px rgba(56, 189, 248, 0.25);
+  padding: 24px;
+  color: #f8fafc;
+  font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+}
+
+.synapse-auth-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.synapse-auth-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.synapse-auth-subtitle {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.45;
+}
+
+.synapse-auth-close {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.synapse-auth-close:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #fff;
+}
+
+.synapse-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 16px;
+}
+
+.synapse-auth-tab {
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.synapse-auth-tab.active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.3), rgba(139, 92, 246, 0.3));
+  color: #f0f9ff;
+}
+
+.synapse-auth-field {
+  margin-bottom: 12px;
+}
+
+.synapse-auth-field label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  margin-bottom: 5px;
+  letter-spacing: 0.02em;
+}
+
+.synapse-auth-field input {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(2, 6, 23, 0.72);
+  color: #f8fafc;
+  padding: 10px 12px;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.synapse-auth-field input:focus {
+  border-color: rgba(56, 189, 248, 0.75);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.14);
+}
+
+.synapse-auth-message {
+  font-size: 12px;
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  line-height: 1.4;
+}
+
+.synapse-auth-message.hidden {
+  display: none;
+}
+
+.synapse-auth-message.error {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  color: #fecdd3;
+}
+
+.synapse-auth-message.success {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #a7f3d0;
+}
+
+.synapse-auth-submit {
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  padding: 11px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #020617;
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  cursor: pointer;
+  transition: filter 0.2s ease, transform 0.2s ease;
+}
+
+.synapse-auth-submit:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.synapse-auth-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.synapse-auth-footer {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.synapse-auth-link-btn {
+  border: 0;
+  background: transparent;
+  color: #38bdf8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.synapse-auth-link-btn:hover {
+  text-decoration: underline;
+}
+
+.synapse-account-card {
+  border-radius: 12px;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  background: rgba(6, 78, 59, 0.18);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.synapse-account-email {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ecfdf5;
+  word-break: break-all;
+}
+
+.synapse-account-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #6ee7b7;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+.synapse-signout-btn {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fecdd3;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.synapse-signout-btn:hover {
+  background: rgba(244, 63, 94, 0.22);
+}

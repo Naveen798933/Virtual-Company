@@ -475,6 +475,13 @@ export class VirtualHouseServer {
     try {
       // ── Version 2.0 Enterprise REST Routes ───────────────────────────────
       if (pathname.startsWith('/api/v2/')) {
+        const isPublicV2 =
+          pathname === '/api/v2/system/health' ||
+          pathname === '/api/v2/auth/sso/login' ||
+          pathname === '/api/v2/auth/sso/callback';
+        if (this.authEnabled && !isPublicV2 && !this.authMiddleware.requireAuth(req, res)) {
+          return;
+        }
         let body = {};
         if (['POST', 'PUT', 'PATCH'].includes(method)) {
           try { body = await this.readBody(req); } catch (_) { body = {}; }

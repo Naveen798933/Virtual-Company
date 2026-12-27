@@ -1,8 +1,17 @@
 {
+  "outputDirectory": "public",
   "rewrites": [
     {
       "source": "/api/(.*)",
       "destination": "https://virtual-company-backend.onrender.com/api/$1"
+    },
+    {
+      "source": "/v2",
+      "destination": "/v2/index.html"
+    },
+    {
+      "source": "/v2/",
+      "destination": "/v2/index.html"
     }
   ]
 }
