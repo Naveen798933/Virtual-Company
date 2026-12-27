@@ -51,6 +51,7 @@ const safeLimit = (val, def = 20, max = 200) =>
   Math.max(1, Math.min(max, parseInt(val, 10) || def));
 
 export const OFFICE_EMPLOYEES = [
+  { id: 'emp-ceo', name: 'Executive Coordinator', role: 'CEO', title: 'CEO / Executive Coordinator', department: 'ceo_cabin', status: 'IDLE', task: 'Awaiting project', completion: 0, avatarColor: '#f5c451', skills: ['Locked Scope', 'Task Assignment', 'QA Decisions', 'Human Release Gate'] },
   { id: 'emp-pm', name: 'Sofia Ramos', role: 'PM', title: 'Project Manager / Orchestrator', department: 'pm_area', status: 'IDLE', task: 'Monitoring Organization DAG', completion: 100, avatarColor: '#38bdf8', skills: ['Roadmaps', 'PRD', 'DAG Scheduling', 'Resource Allocation'] },
   { id: 'emp-ba', name: 'Elena Rostova', role: 'BA', title: 'Senior Business Analyst', department: 'ui_ux', status: 'IDLE', task: 'Synthesizing User Stories', completion: 100, avatarColor: '#818cf8', skills: ['Requirements Gathering', 'User Stories', 'Acceptance Criteria', 'Domain Modeling'] },
   { id: 'emp-designer', name: 'Maya Lin', role: 'DESIGNER', title: 'Lead UI/UX Designer', department: 'ui_ux', status: 'IDLE', task: 'Polishing Glassmorphic Design System', completion: 100, avatarColor: '#f472b6', skills: ['Design Systems', 'Micro-interactions', 'Accessibility', 'Figma Tokens'] },
@@ -900,6 +901,9 @@ export class VirtualHouseServer {
           try { gitLog = this.orchestrator.getGit(activeProject.id).getLog(10); } catch (_) {}
         }
 
+        const executiveDiagnostics = activeProject ? this.orchestrator.getDiagnostics(activeProject.id) : null;
+        const lastExecutiveLog = auditLogs.find(row => row.agent_role === 'CEO' && row.event_type === 'CEO_DECISION');
+        const executiveStatus = lastExecutiveLog ? { message: lastExecutiveLog.details, phase: String(lastExecutiveLog.details || '').split(':',1)[0] } : null;
         const statusPayload = JSON.stringify({
           status: 'ONLINE',
           uptimeSec: process.uptime(),
@@ -913,6 +917,7 @@ export class VirtualHouseServer {
           stageDefinitions: StageDefinitions,
           llmMode: this.llm.simulationMode ? 'SIMULATION' : 'LIVE',
           llmRouting: this.llm.getRoutingStatus?.() || null,
+          executive: executiveDiagnostics?.executivePlan || executiveStatus ? { planning: executiveDiagnostics?.executivePlan?.modelStatus || null, qa: executiveDiagnostics?.executiveQA || null, release: executiveDiagnostics?.executiveRelease || null, latest: executiveStatus } : null,
           employees: OFFICE_EMPLOYEES,
           team: Object.values(this.team).map(a => ({
             role: a.role, name: a.name, systemPrompt: a.systemPrompt

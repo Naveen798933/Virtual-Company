@@ -8,6 +8,7 @@ import { StorageEngine } from '../storage/db.js';
 import { BudgetManager, BudgetExceededError } from '../budget/budgetManager.js';
 import { SandboxExecutor, SecurityError } from '../sandbox/sandboxExecutor.js';
 import { ApprovalManager, GatedActions } from '../approval/approvalManager.js';
+import { CEOAgent } from '../agents/ceoAgent.js';
 import { AgentFactory, AgentRoles } from '../agents/agentFactory.js';
 import { GeminiClient } from '../llm/geminiClient.js';
 import { ModelGateway } from '../llm/modelGateway.js';
@@ -84,6 +85,7 @@ export class Orchestrator {
       });
     }
     this.eventBus = options.eventBus || new EventBus(this.storage);
+    this.ceo = options.ceo || new CEOAgent({ llm: this.llm, budgetManager: this.budgetManager, eventBus: this.eventBus });
     this.a2aBus = options.a2aBus || new A2ABus({ storage: this.storage });
     this.squadCoordinator = options.squadCoordinator || new SquadCoordinator({
       team: this.team,
@@ -688,50 +690,30 @@ export class Orchestrator {
       this.trackers[projectId] = tracker;
       this.eventBus.publish('coverage.updated', tracker.generateReport());
 
-      // Step 2: Synthesize complete solution architecture & files with requirement lock
-      const synthesized = await this.synthesizer.synthesizeProject(project.name, project.description, options.appType, reqLock, this.llm);
+      // CEO uses the immutable requirements to assign tasks before generation.
+      const teamRoles = this.synthesizer.selectTeam(reqLock.domain, fullPrompt);
+      await this._checkControl(projectId);
+      const executivePlan = await this.ceo.planProject({ projectId, tenantId, reqLock, teamRoles });
+      diagnosticRecord.executivePlan = executivePlan;
+      const tasks = [];
+      for (const task of executivePlan.tasks) {
+        await this._checkControl(projectId);
+        const created = await preparePipelineTask(this.storage, task, tenantId, projectId);
+        tasks.push(created);
+        diagnosticRecord.agentTasks.push(task);
+      }
+      this.eventBus.publish('team.mobilized', {
+        projectId, tenantId, team: teamRoles, domain: reqLock.domain, title: project.name,
+        message: 'Executive coordinator assigned project tasks.'
+      });
+      const prioritizedLock = this.ceo.prioritize(reqLock, executivePlan);
+      const synthesized = await this.synthesizer.synthesizeProject(project.name, project.description, options.appType, prioritizedLock, this.llm);
       diagnosticRecord.domain = synthesized.domain;
       diagnosticRecord.selectedStrategy = synthesized.strategy;
       diagnosticRecord.actualGeminiModelUsed = synthesized.modelUsed || (this.llm && !this.llm.simulationMode ? this.llm.model : null);
       diagnosticRecord.liveGeneration = Boolean(synthesized.liveGeneration);
       diagnosticRecord.generationProvider = synthesized.modelProvider || null;
       diagnosticRecord.generationModel = synthesized.modelUsed || null;
-      const teamRoles = synthesized.team;
-
-      this.eventBus.publish('team.mobilized', {
-        projectId,
-        team: teamRoles,
-        domain: synthesized.domain,
-        title: synthesized.title,
-        message: `Mobilized dynamic team of ${teamRoles.length} agents for ${synthesized.domain} application`
-      });
-
-      // Step 2: Create structured, persistent tasks in SQLite
-      const taskDefs = [
-        { id: `${projectId}-task-prd`, title: 'Define Product Requirements & Acceptance Criteria', role: 'PM', stage: 'STAGE_INTAKE' },
-        { id: `${projectId}-task-ba`, title: 'Synthesize User Journeys & Edge Cases', role: 'BA', stage: 'STAGE_INTAKE' },
-        { id: `${projectId}-task-adr`, title: 'Formulate Architecture Decision Record (ADR-001)', role: 'ARCHITECT', stage: 'STAGE_ARCHITECTURE' },
-        { id: `${projectId}-task-design`, title: 'Glassmorphic UI Design & Theme System', role: 'DESIGNER', stage: 'STAGE_FRONTEND' },
-        { id: `${projectId}-task-be`, title: 'Synthesize REST Controllers & Business Logic', role: 'BACKEND', stage: 'STAGE_BACKEND' },
-        { id: `${projectId}-task-db`, title: 'Data Schema Modeling & Storage Engine', role: 'DATABASE', stage: 'STAGE_BACKEND' },
-        { id: `${projectId}-task-fe`, title: 'Responsive Client SPA & Realtime UI', role: 'FRONTEND', stage: 'STAGE_FRONTEND' },
-        { id: `${projectId}-task-review`, title: 'Code Quality, Architecture & Security Review', role: 'CODE_REVIEWER', stage: 'STAGE_QA' },
-        { id: `${projectId}-task-qa`, title: 'Automated Sandboxed Test Suite (node:test)', role: 'QA', stage: 'STAGE_QA' },
-        { id: `${projectId}-task-devops`, title: 'Package Release Candidate & Approval Gate', role: 'DEVOPS', stage: 'STAGE_DEPLOY_REQUEST' }
-      ];
-
-      const tasks = [];
-      for (const t of taskDefs) {
-        if (teamRoles.includes(t.role) || ['PM', 'ARCHITECT', 'BACKEND', 'FRONTEND', 'QA', 'DEVOPS'].includes(t.role)) {
-          try {
-            const created = await preparePipelineTask(this.storage, t, tenantId, projectId);
-            tasks.push(created);
-            diagnosticRecord.agentTasks.push({ id: t.id, title: t.title, role: t.role, stage: t.stage });
-          } catch (taskErr) {
-            console.error(`[Orchestrator] Failed to create task ${t.id}:`, taskErr.message);
-          }
-        }
-      }
 
       // --- STAGE 1: Intake / PRD (Sofia Ramos & Elena Rostova) ---
       await this._checkControl(projectId);
@@ -916,12 +898,15 @@ export class Orchestrator {
       };
       let browserReport = await runBrowser();
       const allGatesPassed = () => testRun.exitCode === 0 && (!this.requireBrowserGate || (browserReport?.browserRuntimeVerified === true && browserReport?.passed === true));
-      let finalTestPassed = allGatesPassed();
       let correctionAttempts = 0;
       const MAX_CORRECTION_ATTEMPTS = 2;
+      const executiveQA = () => this.ceo.decideQA({ nodeExitCode: testRun.exitCode, browserRequired: this.requireBrowserGate, browserReport, attempts: correctionAttempts, maxAttempts: MAX_CORRECTION_ATTEMPTS });
+      let qaDecision = executiveQA();
+      let finalTestPassed = allGatesPassed() && qaDecision.action === 'PASS';
 
       // Bounded self-healing loop if tests fail
-      while (!finalTestPassed && correctionAttempts < MAX_CORRECTION_ATTEMPTS && (testRun.exitCode !== 0 || browserReport?.browserRuntimeVerified === true)) {
+      while (!finalTestPassed && qaDecision.action === 'REPAIR' && correctionAttempts < MAX_CORRECTION_ATTEMPTS) {
+        this.ceo.publish(projectId, tenantId, 'REPAIR', qaDecision.reason, { repairOwner: qaDecision.owner, attempt: correctionAttempts + 1 });
         correctionAttempts++;
         const errorSnippet = (testRun.exitCode !== 0 ? (testRun.stderr || testRun.stdout || 'Unknown assertion failure') : (browserReport?.failures || ['Browser verification failed']).join('\n')).trim();
         this.eventBus.publish(BusEvents.SELF_HEAL_TRIGGERED, {
@@ -936,7 +921,7 @@ export class Orchestrator {
         // Re-ask the live model with the original locked scope and concrete test error.
         // Never replace a failed live build with a canned domain template.
         const healed = synthesized.liveGeneration
-          ? await this.synthesizer.synthesizeProject(project.name, project.description, options.appType || 'Web Application', reqLock, this.llm, errorSnippet)
+          ? await this.synthesizer.synthesizeProject(project.name, project.description, options.appType || 'Web Application', prioritizedLock, this.llm, errorSnippet)
           : this.synthesizer._synthesizeRequirementDriven(project.name, project.description, synthesized.domain, 'Web Application', reqLock, synthesized.team || ['PM', 'ARCHITECT', 'BACKEND', 'FRONTEND', 'QA', 'DEVOPS']);
         for (const f of healed.files) {
           this.sandbox.writeFileSafely(projectId, f.path, f.content);
@@ -946,8 +931,11 @@ export class Orchestrator {
         // Re-execute sandboxed test suite and browser gates
         testRun = await this.sandbox.executeCommand(projectId, 'node --test', { agentRole: 'QA', timeoutMs: 15000 });
         browserReport = await runBrowser();
-        finalTestPassed = allGatesPassed();
+        qaDecision = executiveQA();
+        finalTestPassed = allGatesPassed() && qaDecision.action === 'PASS';
       }
+      diagnosticRecord.executiveQA = qaDecision;
+      this.ceo.publish(projectId, tenantId, finalTestPassed ? 'QA_PASSED' : 'BLOCKED', qaDecision.reason);
 
       if (finalTestPassed) {
         this.eventBus.publish(BusEvents.TEST_PASSED, {
@@ -1074,7 +1062,10 @@ export class Orchestrator {
       let approval = null;
       const projectFinalStatus = finalTestPassed ? 'READY_FOR_DEPLOYMENT' : 'TESTS_FAILED';
 
-      if (finalTestPassed && artifactVerification.verified) {
+      const releaseDecision = this.ceo.decideRelease({ qaDecision, artifactsVerified: artifactVerification.verified });
+      diagnosticRecord.executiveRelease = releaseDecision;
+      this.ceo.publish(projectId, tenantId, releaseDecision.action === 'REQUEST_HUMAN_APPROVAL' ? 'AWAITING_APPROVAL' : 'BLOCKED', releaseDecision.reason);
+      if (finalTestPassed && artifactVerification.verified && releaseDecision.action === 'REQUEST_HUMAN_APPROVAL') {
         approval = await this._requestDeploymentApproval(projectId, project, git, browserReport);
         dag.markCompleted('STAGE_DEPLOY_REQUEST', {
           tokensUsed: 400,
@@ -1133,7 +1124,7 @@ export class Orchestrator {
         artifactVerification,
         testPassed: finalTestPassed,
         testsPassed: finalTestPassed,
-        totalTokens: 1200 + 1500 + 2400 + 2100 + qaTokens,
+        totalTokens: 1200 + 1500 + 2400 + 2100 + qaTokens + executivePlan.tokensUsed,
         approval,
         coverage: tracker.generateReport(),
         dag: dag.serialize(),
@@ -1142,6 +1133,7 @@ export class Orchestrator {
     } catch (err) {
       const isCancelled = this.pipelineControls[projectId]?.cancelled;
       const finalStatus = isCancelled ? 'CANCELLED' : 'FAILED';
+      this.ceo.publish(projectId, tenantId, finalStatus, isCancelled ? 'Operator cancelled execution.' : 'Execution stopped before all required gates passed.');
       await this.storage.updateProject(projectId, { status: finalStatus }, tenantId);
       this.eventBus.publish('PIPELINE_ERROR', {
         projectId,

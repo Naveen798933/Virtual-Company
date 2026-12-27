@@ -109,7 +109,7 @@
     ceo_cabin: {
       id: 'ceo_cabin',
       name: 'CEO Cabin (Executive)',
-      desc: 'Chief Architect & Project Owner Suite',
+      desc: 'Executive planning, QA and release oversight',
       x: 70, y: 70, w: 230, h: 250,
       color: '#38bdf8',
       center: { x: 185, y: 195 },
@@ -219,8 +219,16 @@
   // Main navigation corridors
   const HALLWAY_Y = 355; // horizontal central corridor
 
-  // --- THE 11 AI EMPLOYEES ROSTER ----------------------------------------
+  // --- AI EMPLOYEES ROSTER ----------------------------------------
   const EMPLOYEES = [
+    {
+      id: 'emp-ceo', name: 'Executive Coordinator', role: 'CEO', title: 'CEO / Executive Coordinator',
+      dept: 'ceo_cabin', avatarColor: '#f5c451', suitColor: '#334155', hairColor: '#312e81',
+      skills: ['Locked Scope', 'Task Assignment', 'QA Decisions', 'Human Release Gate'],
+      status: 'IDLE', task: 'Awaiting project', completion: 0,
+      home: { x: 185, y: 195 }, x: 185, y: 195, targetX: 185, targetY: 195,
+      path: [], state: 'idle', facing: 1, thoughts: []
+    },
     {
       id: 'emp-pm',
       name: 'Sofia Ramos',
@@ -566,7 +574,7 @@
     // 4. Draw Connecting Handoff Arcs & Beams
     drawHandoffArcs();
 
-    // 5. Update & Draw All 11 Employees
+    // 5. Update & Draw All Employees
     EMPLOYEES.forEach(emp => {
       updateEmployee(emp);
       drawEmployee(emp, timestamp);
@@ -1310,7 +1318,7 @@
     if (status === 'BUILDING' && !busy) {
       const pm = EMPLOYEES.find(e => e.role === 'PM');
       if (pm) Object.assign(pm, { status: 'WORKING', state: 'working', task: 'Build in progress' });
-    } else if (['FAILED', 'CANCELLED', 'PAUSED', 'READY_FOR_DEPLOYMENT', 'DEPLOYED', 'COMPLETED'].includes(status) && busy) {
+    } else if (['TESTS_FAILED', 'FAILED', 'CANCELLED', 'PAUSED', 'READY_FOR_DEPLOYMENT', 'DEPLOYED', 'COMPLETED'].includes(status) && busy) {
       releaseAgents(null, status === 'FAILED' ? 'Stopped: build error' : status === 'CANCELLED' ? 'Cancelled' : status === 'PAUSED' ? 'Paused' : 'Work completed');
     }
   }
@@ -1333,6 +1341,12 @@
       state.files = data.files || [];
       state.gitLog = data.gitLog || [];
       state.llmMode = data.llmMode || 'SIMULATION';
+      const ceo = EMPLOYEES.find(e => e.role === 'CEO');
+      if (ceo) {
+        const latest = data.executive?.latest;
+        const running = data.activeProject?.status === 'BUILDING' && latest && !['BLOCKED','FAILED','CANCELLED','AWAITING_APPROVAL'].includes(latest.phase);
+        Object.assign(ceo, { status: running ? 'WORKING' : 'IDLE', state: running ? 'working' : 'idle', task: latest?.message || 'Awaiting project' });
+      }
       syncRunState();
 
       updateHeaderStats();
@@ -1394,7 +1408,7 @@
       'agent.moved', 'agent.working', 'task.handoff', 'code.generated',
       'review.started', 'test.started', 'test.passed', 'approval.required',
       'deployment.completed', 'task.completed', 'STAGE_STARTED', 'STAGE_COMPLETED',
-      'AGENT_THOUGHT', 'TEST_PASSED', 'GIT_COMMIT', 'APPROVAL_REQUIRED',
+      'CEO_DECISION', 'team.mobilized', 'AGENT_THOUGHT', 'TEST_PASSED', 'GIT_COMMIT', 'APPROVAL_REQUIRED',
       'PROJECT_CREATED', 'PIPELINE_COMPLETE', 'FILE_MODIFIED', 'preview.ready','preview.inspectable',
       'preview.updated', 'preview.error', 'preview.restarted',
       'FEATURE_BUILD_STARTED', 'REQUIREMENT_LOCKED', 'AUDIT_ITERATION_STARTED',
@@ -1467,7 +1481,14 @@
     if (eventType === 'test.started') releaseAgents(['CODE_REVIEWER', 'SECURITY']);
     if (eventType === 'test.passed') releaseAgents(['QA']);
 
-    if (eventType === 'meeting.started') {
+    if (eventType === 'CEO_DECISION') {
+      const ceo = EMPLOYEES.find(e => e.role === 'CEO');
+      const terminal = ['AWAITING_APPROVAL', 'BLOCKED', 'FAILED', 'CANCELLED'].includes(payload.phase);
+      if (ceo) {
+        Object.assign(ceo, { status: terminal ? 'IDLE' : 'WORKING', state: terminal ? 'idle' : 'working', task: String(payload.message || 'Executive decision'), completion: terminal ? 100 : payload.phase === 'ASSIGNED' ? 35 : payload.phase === 'QA_PASSED' ? 90 : 10 });
+      }
+      showCanvasToast('CEO: ' + String(payload.message || 'Executive decision'));
+    } else if (eventType === 'meeting.started') {
       state.meetingActive = true;
       updateStageStepper('STAGE_INTAKE', 'RUNNING');
       showCanvasToast('Planning Meeting: Sofia & Elena in Planning Room');
@@ -1483,7 +1504,7 @@
       sound.playClick();
     } else if (eventType === 'team.mobilized') {
       updateStageStepper('STAGE_TASKS', 'RUNNING');
-      showCanvasToast(`Dynamic team of ${payload.team?.length || 11} agents assigned for ${payload.domain}`);
+      showCanvasToast(`Dynamic team of ${payload.team?.length || 6} agents assigned for ${payload.domain}`);
       sound.playClick();
     } else if (eventType === 'STAGE_STARTED') {
       const stage = payload.stageId;
@@ -1875,7 +1896,7 @@
       </div>
 
       <div class="plan-section-block">
-        <h4>3. 11-AGENT WORK DISTRIBUTION & DEPENDENCY GRAPH</h4>
+        <h4>3. AGENT WORK DISTRIBUTION & DEPENDENCY GRAPH</h4>
         <div class="plan-tasks-list">
           ${data.taskBreakdown.map(t => `
             <div class="plan-task-item">

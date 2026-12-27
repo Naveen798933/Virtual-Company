@@ -64,6 +64,10 @@ describe('Autonomous Idea-to-Working-Software Engine Suite', () => {
 
       assert.strictEqual(result.status, 'READY_FOR_DEPLOYMENT');
       assert.strictEqual(result.testPassed, true);
+      assert.ok(result.diagnostics.executivePlan.tasks.length >= 6);
+      assert.equal(result.diagnostics.executiveQA.action, 'PASS');
+      assert.equal(result.diagnostics.executiveRelease.action, 'REQUEST_HUMAN_APPROVAL');
+      assert.ok(storage.getAuditLogs(proj.id, 100).some(log => log.agent_role === 'CEO' && log.event_type === 'CEO_DECISION'));
       assert.ok(result.files.length >= 7);
       assert.ok(result.files.includes('public/index.html'));
       assert.ok(result.files.includes('src/api.js'));
