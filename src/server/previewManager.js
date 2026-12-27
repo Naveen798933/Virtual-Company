@@ -8,6 +8,7 @@ import { SSRFGuard, DependencyGuard } from '../deploy/ssrfGuard.js';
 import { restoreProjectWorkspace } from '../artifacts/index.js';
 import { applyPreviewAssetBase } from './previewPaths.js';
 import { createIsolatedPreview } from '../sandbox/vercelRunner.js';
+import { createDynamicPreview } from '../sandbox/dynamicPreview.js';
 
 export const PREVIEW_SECURITY_HEADERS = {
   'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob: https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
@@ -145,7 +146,7 @@ export class PreviewManager {
         const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
 
         let hasRunnableServer = false;
-        const serverFile = files.find(f => f === 'src/server.js' || f === 'server.js');
+        const serverFile = ['src/server.js','server.js','src/api.js'].find(f => files.includes(f));
         if (serverFile) {
           try {
             const serverCode = this.sandbox.readFileSafely(projectId, serverFile);
@@ -163,7 +164,7 @@ export class PreviewManager {
           framework = 'Next.js App';
         } else if (deps.express || hasRunnableServer) {
           runtimeType = 'node-server';
-          framework = 'Node.js Express Server';
+          framework = deps.express ? 'Node.js Express Server' : 'Node.js HTTP Server';
         } else if (deps['@angular/core']) {
           framework = 'Angular App';
         } else if (deps.react) {
@@ -261,7 +262,7 @@ export class PreviewManager {
 
       // Check if project has a standalone server that can be spawned
       let hasRunnableServer = false;
-      const serverFile = files.find(f => f === 'src/server.js' || f === 'server.js');
+      const serverFile = ['src/server.js','server.js','src/api.js'].find(f => files.includes(f));
       if (serverFile) {
         try {
           const serverCode = this.sandbox.readFileSafely(projectId, serverFile);
@@ -305,7 +306,7 @@ export class PreviewManager {
     session.addLog(`Allocated ephemeral preview port: ${port}`, 'system');
 
     const projectDir = this.sandbox.getProjectWorkspace(projectId);
-    const serverScript = fs.existsSync(path.join(projectDir, 'src/server.js')) ? 'src/server.js' : 'server.js';
+    const serverScript = ['src/server.js','server.js','src/api.js'].find(f => fs.existsSync(path.join(projectDir,f)));
 
     // Sandbox execution environment
     const binDir = path.resolve('bin');
@@ -501,7 +502,7 @@ export class PreviewManager {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:'Preview supports read-only navigation'})); return;
       }
-      if (['node-server','express','vite','nextjs'].includes(session.runtimeType)) {
+      if (['vite','nextjs','react'].includes(session.runtimeType)) {
         res.writeHead(409, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:'This runtime requires an isolated server/build preview; export is available.'})); return;
       }
       try {
@@ -509,7 +510,8 @@ export class PreviewManager {
           if (!session.remoteStarting) {
             session.remoteStarting = (async()=>{
               if (session.remotePreview) await session.remotePreview.stop().catch(()=>{});
-              const preview=await createIsolatedPreview({executor:this.sandbox,projectId});
+              const createPreview=['node-server','express'].includes(session.runtimeType)?createDynamicPreview:createIsolatedPreview;
+              const preview=await createPreview({executor:this.sandbox,projectId});
               if (session.status==='stopped') {await preview.stop().catch(()=>{});throw new Error('Preview stopped');}
               session.remotePreview=preview;
               return preview;
@@ -814,3 +816,4 @@ function escapeHtml(str) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[m]));
 }
+

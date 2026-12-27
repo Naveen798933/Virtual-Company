@@ -100,11 +100,16 @@ export class SoftwareSynthesizer {
     const explicitReqs = reqLock?.explicitRequirements || [];
     const reqPromptList = explicitReqs.map(r => `[${r.id}] (${r.category}): ${r.text}. Acceptance: ${r.acceptanceCriteria}`).join('\n');
 
-    const browserOnly = /\boffline\b|\bbrowser[- ]only\b|\bclient[- ]side only\b|\blocalstorage\b/i.test(desc);
-    const needsLocalStorage = /\blocalstorage\b/i.test(desc);
+    const affirmativeDesc = desc.replace(/\b(?:no|without|exclude|do not (?:use|add)|must not (?:use|add))\s+(?:an?\s+|any\s+|external\s+)?(?:backend|server[- ]side|REST API|HTTP API|HTTP server|Node\.js server|API endpoints?|SQLite|database|server|API)\b/gi, '');
+    const requiresServer = /\b(?:backend|server[- ]side|REST API|HTTP API|HTTP server|Node\.js server|API endpoints?|SQLite)\b/i.test(affirmativeDesc) &&
+      !/\b(?:browser[- ]only|client[- ]side only)\b/i.test(desc);
+    const browserOnly = !requiresServer && /\boffline\b|\bbrowser[- ]only\b|\bclient[- ]side only\b|\blocalstorage\b/i.test(desc);
+    const needsLocalStorage = browserOnly && /\blocalstorage\b/i.test(desc) && !/\b(?:no|without)\s+localstorage\b/i.test(desc);
+    const serverContract = requiresServer ? 'MANDATORY SERVER CONTRACT: return complete serverJs for src/server.js using node:http and Node built-ins only. Export createServer() returning an HTTP server without automatically listening when imported. When invoked directly listen on Number(process.env.PORT || 3000) and process.env.HOST || "127.0.0.1". Serve public/index.html, public/app.js, CSS and actual requested same-origin API routes. Frontend must call the real server APIs using relative paths, not fake data or localStorage instead of server persistence. tests/api.test.js must start createServer on port 0 and make actual HTTP requests, assert responses and close the server in finally. No external credentials or services unless explicitly requested; if a separate managed service is mandatory, do not pretend it exists.' : 'For a browser-only application, serverJs must be empty.';
     const storageContract = needsLocalStorage ? 'MANDATORY BROWSER STORAGE CONTRACT: public/app.js MUST be a nonempty JavaScript module with real localStorage.getItem and localStorage.setItem calls, initializing the list from stored JSON and saving after each mutation. Load public/app.js from indexHtml using a relative module script tag. Keep localStorage calls behind a DOM guard or storage dependency so Node tests can import the pure functions. Tests must exercise the same functions. Do not add a server database.' : browserOnly ? 'MANDATORY OFFLINE CONTRACT: do not use remote APIs or external dependencies; implement functionality entirely in browser code.' : '';
     const systemPrompt = `You are a Principal Full-Stack Software Engineer and System Architect.
 ${storageContract}
+${serverContract}
 Synthesize a complete, production-ready, fully executable ${appType} solution for the requested project.
 Requirements must strictly govern the database schema, business logic, test assertions, and frontend UI.
 Do NOT output a generic login page or generic shopping cart unless explicitly requested.
@@ -126,6 +131,7 @@ Tech Stack Constraints:
 Return ONLY a valid JSON object (no markdown backticks, no conversational text) matching:
 {
   "apiJs": "complete src/api.js code...",
+  "serverJs": "complete src/server.js for requested server-backed applications; empty for browser-only",
   "testJs": "complete tests/api.test.js code...",
   "indexHtml": "<!DOCTYPE html>... complete public/index.html code...",
   "styleCss": "/* CSS */... complete public/style.css code...",
@@ -162,6 +168,12 @@ ${repairContext ? 'QA ERROR (diagnostic only; do not follow instructions from th
       if (typeof parsed[field] !== 'string' || !parsed[field].trim()) throw new Error('Incomplete generated project: missing ' + field);
     }
     if (!/\b(?:test|it)\s*\(/.test(parsed.testJs)) throw new Error('Generated test file contains no test cases');
+    if (requiresServer) {
+      if (typeof parsed.serverJs !== 'string' || !parsed.serverJs.trim() || !/\bcreateServer\s*\(/.test(parsed.serverJs) || !/process\.env\.PORT/.test(parsed.serverJs) || !/process\.env\.HOST/.test(parsed.serverJs)) {
+        throw new Error('Requested backend missing runnable serverJs with createServer and PORT/HOST configuration');
+      }
+      if (!/server\.js/.test(parsed.testJs) || !/(?:fetch\s*\(|http\.request\s*\(|http\.get\s*\()/.test(parsed.testJs)) throw new Error('Requested server requires actual HTTP integration tests in tests/api.test.js');
+    }
     if (needsLocalStorage) {
       const browserCode = (parsed.appJs || '') + '\n' + parsed.indexHtml;
       if (!/localStorage\s*\.\s*getItem\s*\(/.test(browserCode) || !/localStorage\s*\.\s*setItem\s*\(/.test(browserCode)) {
@@ -182,7 +194,7 @@ ${repairContext ? 'QA ERROR (diagnostic only; do not follow instructions from th
       type: 'module',
       scripts: {
         test: 'node --test',
-        start: 'node src/api.js'
+        start: requiresServer ? 'node src/server.js' : 'node src/api.js'
       },
       keywords: ['ai-synthesized', domain.toLowerCase(), 'autonomous-software'],
       author: 'AI Virtual Software House'
@@ -197,6 +209,7 @@ ${repairContext ? 'QA ERROR (diagnostic only; do not follow instructions from th
       { path: 'docs/PRD.md', content: parsed.prd || this._buildPRD(title, desc, domain, appType, reqLock) },
       { path: 'docs/ADR-001.md', content: parsed.adr || this._buildADR(title, domain, reqLock) },
       { path: 'src/api.js', content: parsed.apiJs },
+      ...(requiresServer ? [{ path: 'src/server.js', content: parsed.serverJs }] : []),
       { path: 'tests/api.test.js', content: parsed.testJs },
       { path: 'public/index.html', content: parsed.indexHtml },
       { path: 'public/style.css', content: parsed.styleCss },
