@@ -1,5 +1,6 @@
 #!/bin/bash
 export ELECTRON_RUN_AS_NODE=1
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 ELECTRON_BIN="/Applications/Antigravity IDE.app/Contents/MacOS/Electron"
 if [ ! -f "$ELECTRON_BIN" ]; then
   ELECTRON_BIN="/Volumes/Antigravity IDE/Antigravity IDE.app/Contents/MacOS/Electron"
@@ -7,8 +8,14 @@ fi
 
 if [ -f "$ELECTRON_BIN" ]; then
   exec "$ELECTRON_BIN" "$@"
-elif command -v node >/dev/null 2>&1; then
-  exec "$(command -v node)" "$@"
+fi
+
+# Remove this script's directory from PATH so we never exec ourselves recursively.
+CLEAN_PATH="$(printf '%s' "$PATH" | awk -v RS=: -v ORS=: -v dir="$SELF_DIR" '$0 != dir && $0 != "" { print }')"
+CLEAN_PATH="${CLEAN_PATH%:}"
+SYSTEM_NODE="$(PATH="$CLEAN_PATH" command -v node 2>/dev/null || true)"
+if [ -n "$SYSTEM_NODE" ]; then
+  exec "$SYSTEM_NODE" "$@"
 else
   echo "Error: Electron or Node.js runtime not found." >&2
   exit 1

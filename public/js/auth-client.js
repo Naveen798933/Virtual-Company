@@ -447,20 +447,29 @@
 
     const footer = document.createElement('div');
     footer.className = 'synapse-auth-footer';
+    const hasDemoToggle = !!document.getElementById('btn-mode-demo');
     const footerNote = document.createElement('span');
-    footerNote.textContent = 'No account? Try Demo Sim in the navbar.';
-    const demoBtn = document.createElement('button');
-    demoBtn.type = 'button';
-    demoBtn.className = 'synapse-auth-link-btn';
-    demoBtn.textContent = 'Switch to Demo';
-    demoBtn.addEventListener('click', () => {
-      closeModal();
-      const target = document.getElementById('btn-mode-demo');
-      if (target) target.click();
-    });
+    footerNote.textContent = hasDemoToggle
+      ? 'No account? Try Demo Sim in the navbar.'
+      : 'No account? Open Virtual Office for Demo Sim.';
     footer.appendChild(footerNote);
-    if (document.getElementById('btn-mode-demo')) {
+    if (hasDemoToggle) {
+      const demoBtn = document.createElement('button');
+      demoBtn.type = 'button';
+      demoBtn.className = 'synapse-auth-link-btn';
+      demoBtn.textContent = 'Switch to Demo';
+      demoBtn.addEventListener('click', () => {
+        closeModal();
+        const target = document.getElementById('btn-mode-demo');
+        if (target) target.click();
+      });
       footer.appendChild(demoBtn);
+    } else {
+      const officeLink = document.createElement('a');
+      officeLink.className = 'synapse-auth-link-btn';
+      officeLink.href = '/';
+      officeLink.textContent = 'Virtual Office →';
+      footer.appendChild(officeLink);
     }
 
     modal.appendChild(header);
@@ -507,7 +516,16 @@
   }
 
   async function verifyExistingSession() {
-    if (!getToken()) return;
+    if (!getToken()) {
+      try {
+        const probe = await window.fetch('/api/status');
+        if (probe.status === 401) {
+          authRequired = true;
+          updateButtonUI();
+        }
+      } catch (_) {}
+      return;
+    }
     try {
       const res = await window.fetch('/api/auth/me');
       if (res.ok) {

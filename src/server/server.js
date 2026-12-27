@@ -1952,6 +1952,7 @@ export class VirtualHouseServer {
 
       // ── Project Live Preview (Dynamic Router & Proxy) ───────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview(\/.*)?$/)) {
+        if (this.authEnabled && !this.authMiddleware.requireAuth(req, res)) return;
         const parts = pathname.split('/');
         const projectId = parts[3];
         const subpath = parts.slice(5).join('/') || query.file || '';

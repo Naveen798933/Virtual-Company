@@ -139,9 +139,26 @@ export class EmbeddedRedisServer {
   async start() {
     if (this.running) return;
 
-    const binPath = path.resolve(__dirname, '../../bin/redis-server');
-    if (!fs.existsSync(binPath)) {
-      throw new Error(`redis-server binary not found at ${binPath}`);
+    const bundledPath = path.resolve(__dirname, '../../bin/redis-server');
+    const candidates = [
+      process.env.REDIS_SERVER_BIN,
+      bundledPath,
+      '/usr/bin/redis-server',
+      '/usr/local/bin/redis-server',
+      '/opt/homebrew/bin/redis-server'
+    ].filter(Boolean);
+
+    let binPath = candidates.find((p) => fs.existsSync(p));
+    if (!binPath) {
+      const { execFileSync } = await import('node:child_process');
+      try {
+        const found = execFileSync('sh', ['-c', 'command -v redis-server'], { encoding: 'utf8' }).trim();
+        if (found) binPath = found;
+      } catch (_) {}
+    }
+
+    if (!binPath) {
+      throw new Error(`redis-server binary not found (checked ${bundledPath} and system PATH). Install redis-server or set REDIS_SERVER_BIN.`);
     }
 
     const args = [

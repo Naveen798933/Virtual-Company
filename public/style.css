@@ -150,17 +150,22 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  gap: 12px;
+  padding: 0 14px;
   margin: 8px 12px 0 12px;
   border-radius: var(--radius-md);
   z-index: 30;
   flex-shrink: 0;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
 }
 
 .nav-left {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
 }
 
 .brand-cluster {
@@ -169,6 +174,7 @@ html, body {
   gap: 10px;
   cursor: pointer;
   user-select: none;
+  flex-shrink: 0;
 }
 
 .brand-emblem {
@@ -226,19 +232,29 @@ html, body {
   color: var(--text-dim);
   line-height: 1.1;
 }
+@media (max-width: 1440px) {
+  .brand-slogan { display: none; }
+}
 
 /* Nav Menu Items */
 .nav-links-menu {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.nav-links-menu::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 5px;
+  padding: 6px 9px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -249,6 +265,8 @@ html, body {
   cursor: pointer;
   transition: all 0.2s ease;
   position: relative;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .nav-item:hover {
   color: var(--text-main);
@@ -274,7 +292,7 @@ html, body {
 .nav-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-shrink: 0;
 }
 

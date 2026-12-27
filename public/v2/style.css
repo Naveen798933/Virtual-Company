@@ -60,6 +60,8 @@ body.pulse-v2-body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .brand-orb {
@@ -68,12 +70,14 @@ body.pulse-v2-body {
   border-radius: 50%;
   background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
   box-shadow: 0 0 12px var(--accent-cyan);
+  flex-shrink: 0;
 }
 
 .brand-title {
   font-weight: 700;
   letter-spacing: 0.05em;
-  font-size: 1.05rem;
+  font-size: 1.0rem;
+  white-space: nowrap;
 }
 
 .badge-v2 {
@@ -90,15 +94,18 @@ body.pulse-v2-body {
 .nav-controls {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 
 .control-group {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.85rem;
+  gap: 6px;
+  font-size: 0.8rem;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .glass-select, .glass-input {

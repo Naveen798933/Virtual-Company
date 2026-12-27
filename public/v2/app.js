@@ -39,6 +39,19 @@ class PulseV2App {
     this.renderDAG();
     this.bindEvents();
     this.connectTelemetry();
+    this.syncPreviewFrame();
+    window.addEventListener('synapse:auth-changed', () => this.syncPreviewFrame());
+  }
+
+  syncPreviewFrame() {
+    const iframe = document.getElementById('app-preview-iframe');
+    if (!iframe) return;
+    const token = window.SynapseAuth?.getToken ? window.SynapseAuth.getToken() : '';
+    const targetSrc = iframe.getAttribute('data-preview-src') || `/api/projects/${this.projectId}/preview/`;
+    if (token) {
+      iframe.removeAttribute('srcdoc');
+      iframe.src = targetSrc;
+    }
   }
 
   renderSquads() {
