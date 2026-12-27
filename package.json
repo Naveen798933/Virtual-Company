@@ -43,6 +43,7 @@
   "author": "Antigravity Pair Programmer",
   "license": "MIT",
   "dependencies": {
+    "@vercel/sandbox": "5.4.1",
     "bullmq": "^6.4.2",
     "ioredis": "^5.11.1",
     "ioredis-mock": "^8.13.1",

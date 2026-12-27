@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { SSRFGuard, DependencyGuard } from '../deploy/ssrfGuard.js';
 import { restoreProjectWorkspace } from '../artifacts/index.js';
 import { applyPreviewAssetBase } from './previewPaths.js';
+import { createIsolatedPreview } from '../sandbox/vercelRunner.js';
 
 export const PREVIEW_SECURITY_HEADERS = {
   'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob: https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
@@ -270,7 +271,7 @@ export class PreviewManager {
         } catch (_) {}
       }
 
-      if (hasRunnableServer && (runtimeType === 'node-server' || runtimeType === 'express')) {
+      if (process.env.NODE_ENV !== 'production' && hasRunnableServer && (runtimeType === 'node-server' || runtimeType === 'express')) {
         await this._startNodeServerProcess(session, projectId);
       } else {
         // Direct sandboxed Static SPA mode (zero overhead, instant response)
@@ -401,6 +402,7 @@ export class PreviewManager {
     if (!session) return;
 
     session.status = 'stopped';
+    if (session.remotePreview) { await session.remotePreview.stop().catch(()=>{}); session.remotePreview=null; }
     if (session.process) {
       try {
         if (session.process.pid) {
@@ -442,6 +444,7 @@ export class PreviewManager {
     if (!session) return;
 
     session.lastModified = Date.now();
+    if (session.remotePreview) { await session.remotePreview.stop().catch(()=>{}); session.remotePreview=null; }
     session.addLog(`File updated: ${relPath} (${new Date().toLocaleTimeString()})`, 'system');
 
     // If server script updated and server running, restart process
@@ -493,6 +496,34 @@ export class PreviewManager {
     const session = await this.getOrCreateSession(projectId);
     session.touch();
 
+    // Generated scripts must never run on the authenticated control-center origin.
+    if (process.env.NODE_ENV === 'production') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:'Preview supports read-only navigation'})); return;
+      }
+      if (['node-server','express','vite','nextjs'].includes(session.runtimeType)) {
+        res.writeHead(409, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:'This runtime requires an isolated server/build preview; export is available.'})); return;
+      }
+      try {
+        if (!session.remotePreview || session.remotePreview.expiresAt <= Date.now()) {
+          if (!session.remoteStarting) {
+            session.remoteStarting = (async()=>{
+              if (session.remotePreview) await session.remotePreview.stop().catch(()=>{});
+              const preview=await createIsolatedPreview({executor:this.sandbox,projectId});
+              if (session.status==='stopped') {await preview.stop().catch(()=>{});throw new Error('Preview stopped');}
+              session.remotePreview=preview;
+              return preview;
+            })().finally(()=>{session.remoteStarting=null;});
+          }
+          await session.remoteStarting;
+        }
+        res.writeHead(302,{Location:session.remotePreview.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();
+      } catch {
+        res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:'Isolated preview unavailable. Generated code is not served on the account origin.'}));
+      }
+      return;
+    }
+
     // If running an isolated server, reverse-proxy HTTP request
     if (session.port && session.process && session.status === 'ready') {
       return this._proxyRequest(req, res, session, subpath);
@@ -512,7 +543,7 @@ export class PreviewManager {
       port: session.port,
       path: targetPath,
       method: req.method,
-      headers: { ...req.headers, host: `127.0.0.1:${session.port}` }
+      headers: { ...Object.fromEntries(Object.entries(req.headers).filter(([k])=>!['authorization','cookie','proxy-authorization'].includes(k.toLowerCase()))), host: `127.0.0.1:${session.port}` }
     };
 
     const proxyReq = http.request(options, (proxyRes) => {

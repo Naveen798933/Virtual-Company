@@ -2245,6 +2245,7 @@
 
     // 7. Injected Bridge Message Listener
     window.addEventListener('message', (event) => {
+      if (event.source !== iframe?.contentWindow) return;
       const data = event.data;
       if (!data || typeof data !== 'object') return;
 

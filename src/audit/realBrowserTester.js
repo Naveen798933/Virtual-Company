@@ -1,5 +1,4 @@
 import http from 'node:http';
-import vm from 'node:vm';
 
 /**
  * RealBrowserTester
@@ -123,14 +122,12 @@ export class RealBrowserTester {
       await RealBrowserTester._testGenericDomain(htmlContent, report, previewUrl, lock);
     }
 
-    // Step 4: Visual evidence snapshot descriptor
-    report.visualEvidence = {
-      viewportDesktop: { width: 1200, height: 800, responsiveOk: true },
-      viewportTablet: { width: 768, height: 1024, responsiveOk: true },
-      viewportMobile: { width: 375, height: 667, responsiveOk: true },
-      hasOverlapErrors: false,
-      title: htmlContent.match(/<title>([^<]+)<\/title>/i)?.[1] || 'Preview'
-    };
+    // Static findings are not browser/visual evidence.
+    report.visualEvidence = null;
+    report.browserRuntimeVerified = false;
+    if (!report.assertions.some(x=>x.id==='ASSERT-JS-EXECUTION')) {
+      report.assertions.push({id:'ASSERT-JS-EXECUTION',name:'Real browser runtime verification',expected:'Actual browser interactions',actual:'Not run',passed:false});
+    }
 
     // Calculate final pass status
     const allAssertionsPassed = report.assertions.every(a => a.passed);
@@ -383,72 +380,7 @@ export class RealBrowserTester {
    * Evaluates client script in an isolated sandboxed DOM context to verify real execution
    */
   static async _executeClientScriptTest(html, report, domain) {
-    try {
-      // Extract inline scripts
-      const scriptMatches = Array.from(html.matchAll(/<script(?![^>]*src)[^>]*>([\s\S]*?)<\/script>/gi));
-      const inlineScripts = scriptMatches.map(m => m[1]).join('\n;\n');
-
-      const storageMap = {};
-      const sandboxContext = {
-        console: {
-          log: () => {},
-          warn: (msg) => report.consoleErrors.push(String(msg)),
-          error: (msg) => report.consoleErrors.push(String(msg))
-        },
-        window: {
-          location: { pathname: '/', href: 'http://localhost:3000/' },
-          history: { pushState: () => {} },
-          addEventListener: () => {}
-        },
-        document: {
-          addEventListener: () => {},
-          getElementById: () => ({
-            value: '',
-            type: 'password',
-            classList: { add: () => {}, remove: () => {}, toggle: () => {} },
-            addEventListener: () => {}
-          }),
-          querySelectorAll: () => []
-        },
-        localStorage: {
-          getItem: (k) => storageMap[k] || null,
-          setItem: (k, v) => { storageMap[k] = String(v); },
-          removeItem: (k) => { delete storageMap[k]; }
-        },
-        sessionStorage: {
-          getItem: () => null,
-          setItem: () => {},
-          removeItem: () => {}
-        },
-        setTimeout: (fn) => fn(),
-        clearTimeout: () => {}
-      };
-
-      sandboxContext.window.document = sandboxContext.document;
-      sandboxContext.window.localStorage = sandboxContext.localStorage;
-
-      const context = vm.createContext(sandboxContext);
-      if (inlineScripts.trim()) {
-        vm.runInContext(inlineScripts, context, { timeout: 1000 });
-      }
-
-      report.assertions.push({
-        id: 'ASSERT-JS-EXECUTION',
-        name: 'Client JavaScript Execution (No Runtime Exceptions)',
-        expected: 'Zero unhandled exceptions during script evaluation',
-        actual: report.consoleErrors.length === 0 ? 'Executed cleanly' : `Console errors: ${report.consoleErrors.join(', ')}`,
-        passed: report.consoleErrors.length === 0
-      });
-    } catch (err) {
-      report.consoleErrors.push(`Runtime error: ${err.message}`);
-      report.assertions.push({
-        id: 'ASSERT-JS-EXECUTION',
-        name: 'Client JavaScript Execution',
-        expected: 'Clean script evaluation',
-        actual: `Exception: ${err.message}`,
-        passed: false
-      });
-    }
+    report.assertions.push({id:'ASSERT-JS-EXECUTION',name:'Real browser JavaScript execution',expected:'Isolated browser verification',actual:'Not run: in-process execution is unsafe',passed:false});
   }
 
   static _fetch(urlStr) {

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import { runnerConfigured, runInVercelSandbox } from './vercelRunner.js';
 
 export class SecurityError extends Error {
   constructor(message, details = {}) {
@@ -154,6 +155,12 @@ export class SandboxExecutor {
    * Resolve active sandbox execution backend
    */
   getActiveBackend() {
+    // Production must never execute generated code via an ordinary host process.
+    if (process.env.NODE_ENV === 'production') {
+      if (runnerConfigured()) return 'VERCEL';
+      if (this.backendMode !== 'PROCESS_JAIL' && this.dockerAvailable) return 'DOCKER';
+      return 'UNAVAILABLE';
+    }
     if (this.backendMode === 'DOCKER' && this.dockerAvailable) return 'DOCKER';
     if (this.backendMode === 'DOCKER' && !this.dockerAvailable) return 'UNAVAILABLE';
     if (this.backendMode === 'PROCESS_JAIL') return 'PROCESS_JAIL';
@@ -486,6 +493,14 @@ export class SandboxExecutor {
     const startTime = Date.now();
     const activeBackend = this.getActiveBackend();
 
+    if (activeBackend === 'VERCEL') {
+      const remote = await runInVercelSandbox({ executor:this, projectId, command, timeoutMs, maxOutputBytes:this.maxOutputBytes });
+      const result = { runId, projectId, taskId:options.taskId || null, command, backendUsed:'VERCEL', ...remote };
+      if (this.storage) await this.storage.recordSandboxRun({ id:runId, projectId, taskId:result.taskId, command, exitCode:result.exitCode,
+        stdout:result.stdout, stderr:result.stderr, durationMs:result.durationMs, timedOut:result.timedOut?1:0 });
+      return result;
+    }
+
     // ── STRICT ISOLATION GUARD: Never silently execute on host when Docker is unavailable ──
     if (activeBackend === 'UNAVAILABLE') {
       const errorMsg = `[Sandbox Security Policy] Docker engine is required for isolated container execution, but Docker is unavailable (${this.dockerCheckReason || 'daemon offline'}). ` +
@@ -707,7 +722,12 @@ export class SandboxExecutor {
     const containerName = `pulse-app-${projectId}-${runId}`;
     const activeBackend = this.getActiveBackend();
 
+    if (activeBackend === 'VERCEL') {
+      this.releaseProjectPort(projectId);
+      throw new Error('Persistent generated server execution is unavailable; use the isolated static preview or export the project.');
+    }
     if (activeBackend === 'UNAVAILABLE') {
+      this.releaseProjectPort(projectId);
       throw new Error(`Cannot start project ${projectId}: Docker is required for container isolation but is unavailable.`);
     }
 
