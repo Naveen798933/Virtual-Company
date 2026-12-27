@@ -68,3 +68,28 @@ test('explicit browser-only shared logic is delivered as public module and node 
  assert.throws(()=>deliverBrowserOnlyModule({...payload,serverJs:'server code'}),/server code/);
  assert.throws(()=>deliverBrowserOnlyModule({...payload,apiJs:'import fs from "node:fs"; export const x=1;'}),/server-only dependencies/);
 });
+
+import {staticServerSource} from '../src/qa/isolatedBrowserGate.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+test('trusted same-process QA static server serves generated modules and rejects private files',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'synapse-static-fixture-'));let server;
+ try{
+  await fs.mkdir(path.join(root,'public'));await fs.writeFile(path.join(root,'public/index.html'),'<h1>QA</h1>');await fs.writeFile(path.join(root,'public/api.js'),'export const book=1;');await fs.writeFile(path.join(root,'private.txt'),'not public');await fs.writeFile(path.join(root,'static.mjs'),staticServerSource);
+  const {startStaticServer}=await import(pathToFileURL(path.join(root,'static.mjs')));
+  server=await startStaticServer(path.join(root,'public'),0);
+  const url='http://127.0.0.1:'+server.address().port;
+  assert.equal(await (await fetch(url+'/')).text(),'<h1>QA</h1>');
+  const module=await fetch(url+'/api.js');assert.equal(module.status,200);assert.match(module.headers.get('content-type'),/javascript/);
+  assert.equal((await fetch(url+'/private.txt')).status,404);
+ }finally{if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await fs.rm(root,{recursive:true,force:true});}
+});
+test('static browser gate invokes one trusted runner with egress denied and no generated Node launch',async()=>{
+ const cmds=[], sequence=[]; const executor={listFiles:()=>['public/index.html','public/app.js'],readFileSafely:()=>'<h1>QA</h1>'};
+ const env={VERCEL_TOKEN:'fixture',VERCEL_TEAM_ID:'fixture',VERCEL_PROJECT_ID:'fixture'};
+ const create=async()=>({runCommand:async c=>{cmds.push(c);return {exitCode:0,stdout:async()=>c.cmd==='node'?'SYNAPSE_BROWSER_RESULT '+JSON.stringify({passed:true,browserRuntimeVerified:true,evidence:[{requirementId:'REQ-001',passed:true}]}):''}},update:async()=>sequence.push('deny'),mkDir:async()=>{},writeFiles:async()=>sequence.push('write'),stop:async()=>sequence.push('stop')});
+ const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});
+ assert.equal(result.passed,true);assert.equal(cmds.length,2);assert.equal(cmds[1].env.SYNAPSE_QA_STATIC,'1');assert.deepEqual(sequence,['deny','write','write','stop']);
+});
