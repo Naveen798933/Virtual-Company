@@ -91,7 +91,7 @@ test('static browser gate invokes one trusted runner with egress denied and no g
  const env={VERCEL_TOKEN:'fixture',VERCEL_TEAM_ID:'fixture',VERCEL_PROJECT_ID:'fixture'};
  const create=async()=>({runCommand:async c=>{cmds.push(c);return {exitCode:0,stdout:async()=>c.cmd==='node'?'SYNAPSE_BROWSER_RESULT '+JSON.stringify({passed:true,browserRuntimeVerified:true,evidence:[{requirementId:'REQ-001',passed:true}]}):''}},update:async()=>sequence.push('deny'),mkDir:async()=>{},writeFiles:async()=>sequence.push('write'),stop:async()=>sequence.push('stop')});
  const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});
- assert.equal(result.passed,true);assert.equal(cmds.length,2);assert.equal(cmds[1].env.SYNAPSE_QA_STATIC,'1');assert.deepEqual(sequence,['deny','write','write','stop']);
+ assert.equal(result.passed,true);assert.equal(cmds.length,2);assert.equal(cmds[1].env.SYNAPSE_QA_STATIC,'1');assert.equal(cmds[0].args[2],'qa-toolchain');assert.deepEqual(cmds[1].args,['qa-toolchain/runner.mjs']);assert.deepEqual(sequence,['deny','write','write','stop']);
 });
 
 import {preparePipelineTask} from '../src/core/orchestrator.js';

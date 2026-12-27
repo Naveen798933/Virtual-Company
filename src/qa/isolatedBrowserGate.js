@@ -2,7 +2,7 @@ import { Sandbox } from '@vercel/sandbox';
 import path from 'node:path';
 import { copyWorkspace, runnerOptions, runnerErrorLabel } from '../sandbox/vercelRunner.js';
 
-const TOOL = '/vercel/sandbox/qa-toolchain';
+const TOOL = 'qa-toolchain';
 const APP = '/tmp/synapse-qa-app';
 const URL = 'http://127.0.0.1:3001/';
 const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'];
@@ -124,7 +124,7 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     const stdout=String(await result.stdout());
     const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
     if(!marker){
-      const stderr=String(await result.stderr().catch(()=>'')); 
+      const stderr=String(await result.stderr().catch(()=>''));
       // Only expose classified runtime errors, never raw stderr from a child process.
       const knownCodes=['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_INVALID_ARG_TYPE','ERR_UNKNOWN_FILE_EXTENSION','EACCES','ENOENT','ENOMEM','EADDRINUSE','SIGKILL','SIGSEGV','SyntaxError','TypeError','ReferenceError'];
       const code=knownCodes.find(token=>stderr.includes(token));
