@@ -7,6 +7,12 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const PREVIEW_PORT = 3000;
 const PREVIEW_TTL = 180_000;
 
+export function runnerErrorLabel(err, stage) {
+  const safe = value => typeof value === 'number' || (typeof value === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(value)) ? String(value) : '';
+  const details=[safe(err?.name),safe(err?.status || err?.statusCode || err?.response?.status),safe(err?.code)].filter(Boolean);
+  return stage + (details.length?' ('+details.join(', ')+')':'');
+}
+
 export function runnerConfigured(env = process.env) {
   return Boolean(env.VERCEL_TOKEN && env.VERCEL_TEAM_ID && env.VERCEL_PROJECT_ID);
 }
@@ -46,15 +52,20 @@ async function upload(sandbox, files) {
 
 export async function runInVercelSandbox({ executor, projectId, command, timeoutMs, maxOutputBytes, create = opts => Sandbox.create(opts), env = process.env }) {
   let sandbox;
+  let stage = 'create';
   const began = Date.now();
   try {
     sandbox = await create(runnerOptions(env, [], Math.max(60_000, timeoutMs + 30_000)));
+    stage = 'upload';
     await upload(sandbox, copyWorkspace(executor, projectId));
+    stage = 'execute';
     const result = await sandbox.runCommand({cmd:'timeout',args:['--kill-after=2s',String(Math.ceil(timeoutMs/1000))+'s','sh','-c',command],cwd:'/vercel/sandbox/workspace'});
     const [stdout,stderr] = await Promise.all([result.stdout(),result.stderr()]);
     return { exitCode: result.exitCode, stdout: String(stdout).slice(0,maxOutputBytes), stderr: String(stderr).slice(0,maxOutputBytes), durationMs:Date.now()-began, timedOut:result.exitCode===124 || result.exitCode===137 };
-  } catch {
-    return { exitCode:126, stdout:'',stderr:'Isolated Vercel execution unavailable; host fallback blocked.',durationMs:Date.now()-began,timedOut:false };
+  } catch(err) {
+    const reason=runnerErrorLabel(err,stage);
+    console.warn('[isolated-runner] '+reason);
+    return { exitCode:126, stdout:'',stderr:'Isolated Vercel execution unavailable at '+reason+'; host fallback blocked.',durationMs:Date.now()-began,timedOut:false };
   } finally {
     if (sandbox) await sandbox.stop().catch(()=>{});
   }
@@ -91,13 +102,17 @@ export async function createIsolatedPreview({executor,projectId,create = opts =>
   const entry=names.includes('public/index.html')?'public/index.html':names.includes('index.html')?'index.html':null;
   if(!entry) throw new Error('No generated static HTML entry point');
   const capability=crypto.randomBytes(24).toString('hex');
-  const sandbox=await create(runnerOptions(env,[PREVIEW_PORT],PREVIEW_TTL));
+  let sandbox; let stage='preview-create';
   try {
+    sandbox=await create(runnerOptions(env,[PREVIEW_PORT],PREVIEW_TTL));
+    stage='preview-upload';
     await upload(sandbox, files);
     await sandbox.writeFiles([{path:'synapse-preview.mjs',content:Buffer.from(staticPreviewServer(capability,names,entry))}]);
+    stage='preview-start';
     await sandbox.runCommand({cmd:'node',args:['/vercel/sandbox/synapse-preview.mjs'],detached:true});
+    stage='preview-readiness';
     const ready=await sandbox.runCommand({cmd:'node',args:['-e',`(async()=>{for(let i=0;i<20;i++){try{const r=await fetch('http://127.0.0.1:3000/${capability}/${entry}');if(r.ok)return;}catch{}await new Promise(r=>setTimeout(r,250));}process.exit(1)})()`]});
     if(ready.exitCode!==0) throw new Error('Isolated preview failed readiness check');
     return { url:sandbox.domain(PREVIEW_PORT)+'/'+capability+'/'+entry, expiresAt:Date.now()+PREVIEW_TTL-45_000, stop:()=>sandbox.stop() };
-  } catch(err) { await sandbox.stop().catch(()=>{});throw err; }
+  } catch(err) { if(sandbox) await sandbox.stop().catch(()=>{});console.warn('[isolated-preview] '+runnerErrorLabel(err,stage));throw err; }
 }
