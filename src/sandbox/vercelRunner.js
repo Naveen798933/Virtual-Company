@@ -59,7 +59,7 @@ export async function runInVercelSandbox({ executor, projectId, command, timeout
     stage = 'upload';
     await upload(sandbox, copyWorkspace(executor, projectId));
     stage = 'execute';
-    const result = await sandbox.runCommand({cmd:'sh',args:['-c','cd /vercel/sandbox/workspace && '+command],timeoutMs});
+    const result = await sandbox.runCommand({cmd:'sh',args:['-c','cd workspace && '+command],timeoutMs});
     const [stdout,stderr] = await Promise.all([result.stdout(),result.stderr()]);
     return { exitCode: result.exitCode, stdout: String(stdout).slice(0,maxOutputBytes), stderr: String(stderr).slice(0,maxOutputBytes), durationMs:Date.now()-began, timedOut:result.exitCode===124 || result.exitCode===137 };
   } catch(err) {
@@ -112,7 +112,7 @@ export async function createIsolatedPreview({executor,projectId,create = opts =>
     await upload(sandbox, files);
     await sandbox.writeFiles([{path:'synapse-preview.mjs',content:Buffer.from(staticPreviewServer(capability,names,entry))}]);
     stage='preview-start';
-    await sandbox.runCommand({cmd:'node',args:['/vercel/sandbox/synapse-preview.mjs'],detached:true});
+    await sandbox.runCommand({cmd:'node',args:['synapse-preview.mjs'],detached:true});
     stage='preview-readiness';
     const url=sandbox.domain(PREVIEW_PORT).replace(/\/$/,'')+'/'+capability+'/'+entry;
     if (new URL(url).protocol !== 'https:') throw new Error('Invalid sandbox preview origin');
