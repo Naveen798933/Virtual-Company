@@ -744,7 +744,7 @@
                     <h4 class="sub-heading">REAL BROWSER AUTOMATION VERIFICATION</h4>
                     <p class="sub-explain">Automated verification against running preview server on localhost.</p>
                   </div>
-                  <span class="test-status-badge status-pass" id="audit-browser-badge">READY</span>
+                  <span class="test-status-badge" id="audit-browser-badge">NOT RUN</span>
                 </div>
                 <div class="browser-evidence-box">
                   <div class="evidence-row">
@@ -824,17 +824,17 @@
             <div class="build-subtab" id="build-subtab-tests">
               <div class="test-suite-header">
                 <div class="test-suite-title">
-                  <span class="test-status-badge status-pass" id="build-test-status-badge">TESTS PASSING</span>
+                  <span class="test-status-badge" id="build-test-status-badge">NOT RUN</span>
                   <span class="test-sub-label">Sandboxed node:test execution</span>
                 </div>
                 <button class="btn btn-primary btn-xs" id="btn-build-rerun-tests">🧪 Re-run Tests Now</button>
               </div>
               <div class="test-stats-cards">
-                <div class="test-stat-card"><span class="stat-number" id="test-stat-total">100%</span><span class="stat-name">Pass Rate</span></div>
-                <div class="test-stat-card"><span class="stat-number" id="test-stat-healing">0</span><span class="stat-name">Heal Patches</span></div>
-                <div class="test-stat-card"><span class="stat-number" id="test-stat-exit">0</span><span class="stat-name">Exit Code</span></div>
+                <div class="test-stat-card"><span class="stat-number" id="test-stat-total">—</span><span class="stat-name">QA Gate</span></div>
+                <div class="test-stat-card"><span class="stat-number" id="test-stat-healing">—</span><span class="stat-name">Heal Patches</span></div>
+                <div class="test-stat-card"><span class="stat-number" id="test-stat-exit">—</span><span class="stat-name">Exit Code</span></div>
               </div>
-              <pre class="code-editor-pane" id="build-test-output"><code>✔ All automated tests passed in sandbox jail (Exit 0).</code></pre>
+              <pre class="code-editor-pane" id="build-test-output"><code>No completed test evidence yet.</code></pre>
             </div>
 
             <!-- Subtab 3: Sandbox Terminal -->
@@ -892,7 +892,7 @@
                 <input type="text" class="url-address-input" id="preview-address-input" value="/" placeholder="/ or /login or /dashboard" title="Application Route (Press Enter to Navigate)" />
                 <button class="btn-address-go" id="btn-address-go" title="Navigate to Route">↵</button>
                 <div class="preview-loading-spinner hidden" id="preview-loading-spinner" title="Loading preview..."></div>
-                <span class="url-status-pill status-live" id="preview-status-pill">● LIVE COMPILED</span>
+                <span class="url-status-pill" id="preview-status-pill">● PREVIEW NOT STARTED</span>
               </div>
 
               <!-- Viewport Presets & Window Actions -->
@@ -931,7 +931,7 @@
                   id="build-preview-iframe" 
                   class="preview-iframe" 
                   title="Generated Software Application Preview"
-                  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals"
+                  sandbox="allow-scripts allow-forms allow-same-origin allow-modals" referrerpolicy="no-referrer"
                   src="about:blank"
                 ></iframe>
               </div>
@@ -1315,7 +1315,7 @@
       <div class="modal-header">
         <div class="modal-title-wrap">
           <div class="modal-badge-row">
-            <span class="audit-scope-pill" id="modal-audit-status">VERIFIED</span>
+            <span class="audit-scope-pill" id="modal-audit-status">NOT RUN</span>
             <span class="audit-run-id-tag" id="modal-audit-run-id">run-none</span>
           </div>
           <h3 class="modal-title">Persistent Audit & Requirement Report</h3>

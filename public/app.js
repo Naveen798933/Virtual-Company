@@ -1348,7 +1348,19 @@
         Object.assign(ceo, { status: running ? 'WORKING' : 'IDLE', state: running ? 'working' : 'idle', task: latest?.message || 'Awaiting project' });
       }
       syncRunState();
-
+      if (state.activeView === 'build' && selected !== state.activeProject?.id) {
+        resetProjectPreview(state.activeProject?.id);
+        renderBuildQA('pending');
+        refreshBuildStudio();
+      }
+      if (state.activeView === 'build' && state.activeProject?.status === 'BUILDING') {
+        const phase = data.executive?.latest?.phase;
+        if (phase !== lastBuildPhase) {
+        lastBuildPhase = phase;
+        if (phase === 'REPAIR') renderBuildQA('repair', { message: 'CEO requested repair; verification is pending.' });
+        else if (phase === 'PLANNING' || phase === 'ASSIGNED') renderBuildQA('pending', { message: 'Waiting for executable QA evidence.' });
+        }
+      }
       updateHeaderStats();
       if(state.activeView==='tasks')renderTaskBoard();
     } catch (_) {}
@@ -1484,6 +1496,10 @@
     if (eventType === 'CEO_DECISION') {
       const ceo = EMPLOYEES.find(e => e.role === 'CEO');
       const terminal = ['AWAITING_APPROVAL', 'BLOCKED', 'FAILED', 'CANCELLED'].includes(payload.phase);
+      if (payload.phase === 'REPAIR') renderBuildQA('repair', { repairs: payload.attempt, message: payload.message });
+      else if (payload.phase === 'PLANNING') renderBuildQA('pending');
+      else if (payload.phase === 'QA_PASSED') renderBuildQA('running', { message: 'CEO reported QA passed; retrieving detailed verification evidence.' });
+      else if (['BLOCKED','FAILED','CANCELLED'].includes(payload.phase)) renderBuildQA('fail', { message: payload.message });
       if (ceo) {
         Object.assign(ceo, { status: terminal ? 'IDLE' : 'WORKING', state: terminal ? 'idle' : 'working', task: String(payload.message || 'Executive decision'), completion: terminal ? 100 : payload.phase === 'ASSIGNED' ? 35 : payload.phase === 'QA_PASSED' ? 90 : 10 });
       }
@@ -1554,6 +1570,7 @@
       showCanvasToast('Kaito Tanaka (Code Reviewer) inspecting code quality & security...');
     } else if (eventType === 'test.started') {
       updateStageStepper('STAGE_QA', 'RUNNING');
+      renderBuildQA('running', { message: 'Running executable verification.' });
       const qa = EMPLOYEES.find(e => e.role === 'QA');
       if (qa) {
         qa.state = 'testing';
@@ -1571,11 +1588,8 @@
       updateStageStepper('STAGE_QA', 'COMPLETED');
       updateStageStepper('STAGE_BUILD', 'RUNNING');
       showCanvasToast('All Sandboxed Tests Passed (Exit: 0)');
-      const badge = document.getElementById('build-test-status-badge');
-      if (badge) {
-        badge.className = 'test-status-badge status-pass';
-        badge.textContent = 'TESTS PASSING';
-      }
+      renderBuildQA('node', { message: 'Node test event received; combined QA requires browser evidence.' });
+      if (state.activeView === 'build' && state.activeProject) refreshQAEvidence(state.activeProject.id);
       sound.playChime();
     } else if (eventType === 'GIT_COMMIT') {
       updateStageStepper('STAGE_BUILD', 'COMPLETED');
@@ -1609,7 +1623,7 @@
         setTimeout(() => {
           if (statusPill) {
             statusPill.className = 'url-status-pill status-live';
-            statusPill.textContent = '● LIVE COMPILED';
+            statusPill.textContent = '● SOURCE UPDATED — REFRESH PREVIEW';
           }
         }, 800);
       }
@@ -1617,26 +1631,11 @@
       showCanvasToast('Preview artifacts available, but required QA failed. Not deployment-ready.');
     } else if (eventType === 'preview.ready' || eventType === 'preview.updated') {
       updateStageStepper('STAGE_PREVIEW', 'COMPLETED');
-      showCanvasToast('🎉 Working software preview compiled and live in Build Studio!');
+      showCanvasToast('Preview artifacts available. Open Build Studio to launch the isolated preview.');
       sound.playChime();
-      const statusPill = document.getElementById('preview-status-pill');
-      if (statusPill) {
-        statusPill.className = 'url-status-pill status-live';
-        statusPill.textContent = '● LIVE COMPILED';
-      }
-      const spinner = document.getElementById('preview-loading-spinner');
-      if (spinner) spinner.classList.add('hidden');
-      const errorBanner = document.getElementById('preview-error-banner');
-      if (errorBanner) errorBanner.classList.add('hidden');
-      const iframe = document.getElementById('build-preview-iframe');
-      const addressInput = document.getElementById('preview-address-input');
-      const targetProject = payload.projectId || (state.activeProject ? state.activeProject.id : null);
-      if (iframe && targetProject) {
-        const targetUrl = `/api/projects/${targetProject}/preview/`;
-        iframe.src = `${targetUrl}?t=${Date.now()}`;
-        if (addressInput) {
-          addressInput.value = targetUrl;
-        }
+      const targetProject = payload.projectId || state.activeProject?.id;
+      if (state.activeView === 'build' && targetProject === state.activeProject?.id) {
+        resetProjectPreview(targetProject);
       }
       refreshBuildStudio();
     } else if (eventType === 'preview.error') {
@@ -1734,9 +1733,8 @@
       sound.playAlert();
     } else if (eventType === 'job.completed') {
       const stageTag = document.getElementById('office-stage-tag');
-      if (stageTag) stageTag.textContent = 'STATUS: COMPLETED';
-      updateStageStepper('STAGE_PREVIEW', 'COMPLETED');
-      showCanvasToast('🎉 Background project generation job completed successfully!');
+      if (stageTag) stageTag.textContent = 'STATUS: JOB FINISHED';
+      showCanvasToast('Generation job finished; check QA verification result.');
       sound.playChime();
       fetchStatus();
       if (state.activeView==='build') refreshBuildStudio();
@@ -1912,6 +1910,114 @@
 
   // --- BUILD STUDIO CONTROLLER & LIVE BROWSER PREVIEW -----------------------
   let buildStudioInitialized = false;
+  let previewLease = null;
+  let previewPending = null;
+  let buildStudioProjectId = null;
+  let lastBuildPhase = null;
+  let previewAttemptProject = null;
+
+  function showPreviewState(status, message) {
+    const pill = document.getElementById('preview-status-pill');
+    const spinner = document.getElementById('preview-loading-spinner');
+    const banner = document.getElementById('preview-error-banner');
+    const error = document.getElementById('preview-error-message');
+    if (pill) {
+      pill.className = 'url-status-pill status-' + (status === 'error' ? 'error' : status === 'loading' ? 'building' : status === 'live' ? 'live' : 'building');
+      pill.textContent = '● ' + message;
+    }
+    spinner?.classList.toggle('hidden', status !== 'loading');
+    banner?.classList.toggle('hidden', status !== 'error');
+    if (error && status === 'error') error.textContent = message;
+  }
+
+  function resetProjectPreview(projectId = null) {
+    previewPending = null;
+    previewLease = null;
+    previewAttemptProject = null;
+    const iframe = document.getElementById('build-preview-iframe');
+    if (iframe) iframe.src = 'about:blank';
+    const address = document.getElementById('preview-address-input');
+    if (address) address.value = '/';
+    showPreviewState('idle', projectId ? 'PREVIEW NOT STARTED' : 'NO PROJECT');
+  }
+
+  async function launchProjectPreview(projectId, { force = false } = {}) {
+    if (!projectId || state.activeProject?.id !== projectId || state.mode === 'demo') return;
+    if (state.activeProject.status === 'BUILDING') {
+      showPreviewState('idle', 'WAITING FOR BUILD');
+      return;
+    }
+    if (!force && previewLease?.projectId === projectId && previewLease.expiresAt > Date.now()) return previewLease;
+    if (!force && previewAttemptProject === projectId && !previewLease) return;
+    if (previewPending?.projectId === projectId) return previewPending.promise;
+    previewAttemptProject = projectId;
+    showPreviewState('loading', 'STARTING ISOLATED PREVIEW');
+    const pending = { projectId };
+    previewPending = pending;
+    pending.promise = (async () => {
+      try {
+        const path = '/api/projects/' + encodeURIComponent(projectId) + '/preview/';
+        const res = await fetch(path + 'launch', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Preview unavailable');
+        const url = new URL(data.url, window.location.origin);
+        const local = data.isolated === false && url.origin === window.location.origin && url.pathname === path;
+        if (!local && (data.isolated !== true || url.protocol !== 'https:' ||
+            url.origin === window.location.origin || url.username || url.password)) throw new Error('Unsafe preview address rejected');
+        if (state.activeProject?.id !== projectId || previewPending !== pending) return;
+        previewLease = { projectId, url: url.href, isolated: !local, expiresAt: local ? Date.now() + 60000 : Number(data.expiresAt) };
+        const iframe = document.getElementById('build-preview-iframe');
+        if (iframe) iframe.src = previewLease.url;
+        const address = document.getElementById('preview-address-input');
+        if (address) address.value = '/';
+        showPreviewState('idle', 'PREVIEW ADDRESS READY');
+        return previewLease;
+      } catch (err) {
+        if (state.activeProject?.id !== projectId || previewPending !== pending) return;
+        previewLease = null;
+        showPreviewState('error', err.message || 'Preview unavailable');
+      } finally {
+        if (previewPending === pending) previewPending = null;
+      }
+    })();
+    return pending.promise;
+  }
+
+  function renderBuildQA(phase, { exitCode = null, repairs = null, message = '' } = {}) {
+    const badge = document.getElementById('build-test-status-badge');
+    const exit = document.getElementById('test-stat-exit');
+    const healing = document.getElementById('test-stat-healing');
+    const total = document.getElementById('test-stat-total');
+    const output = document.getElementById('build-test-output');
+    const labels = { pending: 'NOT RUN', running: 'QA RUNNING', repair: 'REPAIRING', pass: 'QA VERIFIED', fail: 'QA BLOCKED', node: 'NODE TESTS ONLY' };
+    if (badge) {
+      badge.className = 'test-status-badge' + (phase === 'pass' ? ' status-pass' : phase === 'fail' ? ' status-fail' : '');
+      badge.textContent = labels[phase] || labels.pending;
+    }
+    if (total) total.textContent = phase === 'pass' ? 'Passed' : phase === 'fail' ? 'Blocked' : '—';
+    if (exit) exit.textContent = exitCode ?? '—';
+    if (healing) healing.textContent = repairs ?? '—';
+    if (output) output.textContent = message || 'No completed test evidence yet.';
+  }
+
+  async function refreshQAEvidence(projectId) {
+    if (state.activeProject?.id !== projectId) return;
+    if (state.activeProject.status === 'BUILDING') return;
+    try {
+      const res = await fetch('/api/projects/' + encodeURIComponent(projectId) + '/diagnostics');
+      if (!res.ok || state.activeProject?.id !== projectId || state.activeProject.status === 'BUILDING') return;
+      const { diagnostics: d } = await res.json();
+      if (!d || state.activeProject?.id !== projectId || state.activeProject.status === 'BUILDING') return;
+      const qa = d.pipelineStages?.STAGE_QA;
+      const browser = d.browserVerification;
+      if (!qa) return;
+      const passed = qa.testPassed === true && qa.exitCode === 0 && browser?.browserRuntimeVerified === true && browser.passed === true;
+      const failed = qa.testPassed === false || qa.status === 'FAILED';
+      const message = passed ? 'Node and real browser verification passed.' : failed ? (browser?.failures || []).join('\n') || 'Required verification failed.' : 'Node result available; real browser verification is not confirmed.';
+      renderBuildQA(passed ? 'pass' : failed ? 'fail' : 'node', { exitCode: qa.exitCode, repairs: qa.correctionAttempts, message });
+    } catch (_) {}
+  }
+
 
   function getFileIcon(filename) {
     if (!filename) return '📄';
@@ -1934,6 +2040,12 @@
 
     if (!state.activeProject) return;
     const pId = state.activeProject.id;
+    if (buildStudioProjectId !== pId) {
+      buildStudioProjectId = pId;
+      lastBuildPhase = null;
+      resetProjectPreview(pId);
+      renderBuildQA('pending');
+    }
 
     // Update Project Titles & Framework
     const projNameEl = document.getElementById('build-project-name');
@@ -1978,15 +2090,14 @@
       state.gitLog = commits;
       renderGitTimeline(commits);
 
-      // Check preview iframe src
-      const iframe = document.getElementById('build-preview-iframe');
-      const addressInput = document.getElementById('preview-address-input');
-      const expectedUrl = `/api/projects/${pId}/preview/`;
-      if (iframe && (!iframe.src || !iframe.src.includes(`/api/projects/${pId}/preview`))) {
-        iframe.src = `${expectedUrl}?t=${Date.now()}`;
-      }
-      if (addressInput) {
-        addressInput.value = expectedUrl;
+      if (state.activeProject?.id !== pId) return;
+      if (state.activeView === 'build') {
+        if (previewLease && previewLease.projectId !== pId) resetProjectPreview(pId);
+        if (previewLease && previewLease.expiresAt <= Date.now()) showPreviewState('idle', 'PREVIEW EXPIRED — REFRESH');
+        if (!previewLease && files.length && !['BUILDING','QUEUED','PENDING'].includes(state.activeProject.status)) {
+          launchProjectPreview(pId);
+        }
+        refreshQAEvidence(pId);
       }
     } catch (_) {}
   }
@@ -2354,56 +2465,43 @@
     vpBtns.tablet?.addEventListener('click', () => setViewport('tablet'));
     vpBtns.mobile?.addEventListener('click', () => setViewport('mobile'));
 
-    // Address Bar Navigation
-    function navigateToAddress() {
-      if (!state.activeProject || !iframe) return;
+    // Keep navigation inside the current isolated preview capability.
+    async function navigateToAddress() {
+      const projectId = state.activeProject?.id;
+      if (!projectId || !iframe) return;
       const raw = addressInput?.value?.trim() || '/';
-      const pId = state.activeProject.id;
-      let targetUrl = raw;
-
-      if (raw.startsWith('/')) {
-        if (!raw.startsWith('/api/projects/')) {
-          targetUrl = `/api/projects/${pId}/preview${raw}`;
-        }
-      } else if (!raw.startsWith('http')) {
-        targetUrl = `/api/projects/${pId}/preview/${raw}`;
+      if (raw === '/') { await launchProjectPreview(projectId, { force: true }); return; }
+      if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || raw.split('/').some(p => p === '..')) {
+        showPreviewState('error', 'Enter a relative application route, such as /dashboard'); return;
       }
-
-      if (spinner) spinner.classList.remove('hidden');
-      if (statusPill) {
-        statusPill.className = 'url-status-pill status-building';
-        statusPill.textContent = '● LOADING...';
+      const lease = previewLease;
+      if (!lease || lease.projectId !== projectId || lease.expiresAt <= Date.now()) {
+        showPreviewState('error', 'Preview expired. Refresh before navigating.'); return;
       }
-
-      // First inform client bridge
-      try {
-        iframe.contentWindow?.postMessage({
-          type: 'SYNAPSE_NAVIGATE',
-          path: raw.startsWith('/') && !raw.startsWith('/api') ? raw : '/'
-        }, '*');
-      } catch (_) {}
-
-      iframe.src = targetUrl;
+      const entry = new URL(lease.url);
+      // Static capabilities stay within their allowed file directory; dynamic preview
+      // navigates its own origin after the isolated launch cookie has been established.
+      const target = entry.pathname.startsWith('/__synapse_launch/')
+        ? new URL(raw, entry.origin)
+        : new URL(raw.slice(1), new URL('.', entry));
+      if (target.origin !== entry.origin || (!entry.pathname.startsWith('/__synapse_launch/') && !target.pathname.startsWith(new URL('.', entry).pathname))) {
+        showPreviewState('error', 'Route outside preview scope rejected'); return;
+      }
+      iframe.src = target.href;
+      showPreviewState('loading', 'NAVIGATING PREVIEW');
     }
-
-    addressInput?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') navigateToAddress();
-    });
+    addressInput?.addEventListener('keydown', e => { if (e.key === 'Enter') navigateToAddress(); });
     goBtn?.addEventListener('click', navigateToAddress);
-
     refreshBtn?.addEventListener('click', () => {
-      if (!iframe || !state.activeProject) return;
-      if (spinner) spinner.classList.remove('hidden');
-      const targetUrl = `/api/projects/${state.activeProject.id}/preview/`;
-      iframe.src = `${targetUrl}?t=${Date.now()}`;
-      if (addressInput) addressInput.value = targetUrl;
+      if (state.activeProject) launchProjectPreview(state.activeProject.id, { force: true });
       sound.playClick();
     });
-
     openTabBtn?.addEventListener('click', () => {
-      if (!state.activeProject) return;
-      const url = `/api/projects/${state.activeProject.id}/preview/`;
-      window.open(url, '_blank');
+      const lease = previewLease;
+      if (!lease || lease.projectId !== state.activeProject?.id || lease.expiresAt <= Date.now()) {
+        showCanvasToast('Launch or refresh the preview first.'); return;
+      }
+      window.open(lease.url, '_blank', 'noopener,noreferrer');
     });
 
     // 5b. Project ZIP Archive Export Handler (Cloud & Docker-Ready)
@@ -2445,11 +2543,9 @@
     });
 
     iframe?.addEventListener('load', () => {
-      if (spinner) spinner.classList.add('hidden');
-      if (statusPill && !statusPill.classList.contains('status-error')) {
-        statusPill.className = 'url-status-pill status-live';
-        statusPill.textContent = '● LIVE COMPILED';
-      }
+      if (iframe.src === 'about:blank' || !previewLease || statusPill?.classList.contains('status-error')) return;
+      // Cross-origin frame load is not evidence of successful HTTP or functional QA.
+      showPreviewState('idle', 'PREVIEW FRAME LOADED');
     });
 
     retryBtn?.addEventListener('click', async () => {
@@ -2465,9 +2561,8 @@
       try {
         await fetch(`/api/projects/${pId}/preview/restart`, { method: 'POST' });
         showCanvasToast('Preview server restarted');
-        setTimeout(() => {
-          if (iframe) iframe.src = `/api/projects/${pId}/preview/?t=${Date.now()}`;
-        }, 600);
+        resetProjectPreview(pId);
+        await launchProjectPreview(pId, { force: true });
       } catch (err) {
         showCanvasToast(`Restart failed: ${err.message}`);
       }
@@ -2649,9 +2744,9 @@
           renderAuditDashboard(data.report);
         }
         await refreshBuildStudio();
-        const iframe = document.getElementById('build-preview-iframe');
-        if (iframe && state.activeProject) {
-          iframe.src = `/api/projects/${state.activeProject.id}/preview/?t=${Date.now()}`;
+        if (state.activeProject) {
+          resetProjectPreview(state.activeProject.id);
+          await launchProjectPreview(state.activeProject.id, { force: true });
         }
         showCanvasToast(data.success ? 'Feature verified with 0 errors!' : 'Build completed with issues');
       } catch (err) {
@@ -3317,12 +3412,9 @@
         stageTag.textContent = data.status === 'QUEUED' ? 'QUEUE: PENDING' : 'STAGE: PLANNING';
       }
 
-      // Immediately point preview iframe and address input to new project
-      const iframe = document.getElementById('build-preview-iframe');
-      const addressInput = document.getElementById('preview-address-input');
-      const newPreviewUrl = `/api/projects/${data.project.id}/preview/`;
-      if (iframe) iframe.src = `${newPreviewUrl}?t=${Date.now()}`;
-      if (addressInput) addressInput.value = newPreviewUrl;
+      // No sandbox allocation until the operator opens a completed project's preview.
+      resetProjectPreview(data.project.id);
+      renderBuildQA('pending');
 
       // Update stepper to stage 1
       updateStageStepper('STAGE_INTAKE', 'RUNNING');
@@ -3547,26 +3639,11 @@
     try {
       const res = await fetch(`/api/projects/${state.activeProject.id}/run-tests`, { method: 'POST' });
       const data = await res.json();
-      const outputEl = document.getElementById('build-test-output');
-      const badge = document.getElementById('build-test-status-badge');
-      const exitEl = document.getElementById('test-stat-exit');
-      if (exitEl) exitEl.textContent = data.exitCode;
-      if (outputEl) outputEl.textContent = (data.stdout || '') + '\n' + (data.stderr || '');
-      if (data.exitCode === 0) {
-        if (badge) {
-          badge.className = 'test-status-badge status-pass';
-          badge.textContent = 'TESTS PASSING';
-        }
-        showCanvasToast('All sandboxed tests passed! (Exit 0)');
-        sound.playChime();
-      } else {
-        if (badge) {
-          badge.className = 'test-status-badge status-fail';
-          badge.textContent = 'TESTS FAILING';
-        }
-        showCanvasToast('Tests failed in sandbox');
-        sound.playAlert();
-      }
+      if (!res.ok) throw new Error(data.error || 'Test execution unavailable');
+      renderBuildQA(data.exitCode === 0 ? 'node' : 'fail', {
+        exitCode: data.exitCode, message: 'Node-only rerun; browser QA not executed.\n' + (data.stdout || '') + '\n' + (data.stderr || '')
+      });
+      showCanvasToast(data.exitCode === 0 ? 'Node command exited 0; browser QA not rerun.' : 'Node tests failed.');
     } catch (err) {
       alert('Test execution error: ' + err.message);
     } finally {

@@ -478,7 +478,7 @@ export class PreviewManager {
   /**
    * Handle incoming preview HTTP request (reverse proxy or static asset delivery)
    */
-  async handlePreviewRequest(req, res, projectId, subpath = '', tenantId = null) {
+  async handlePreviewRequest(req, res, projectId, subpath = '', tenantId = null, { launch = false } = {}) {
     const project = await this.storage.getProject(projectId);
     if (!project) {
       res.writeHead(404, { 'Content-Type': 'application/json', ...PREVIEW_SECURITY_HEADERS });
@@ -499,8 +499,8 @@ export class PreviewManager {
     session.touch();
 
     // Generated scripts must never run on the authenticated control-center origin.
-    if (process.env.NODE_ENV === 'production') {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (process.env.NODE_ENV === 'production' || launch) {
+      if (!launch && req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:'Preview supports read-only navigation'})); return;
       }
       if (['vite','nextjs','react'].includes(session.runtimeType)) {
@@ -524,7 +524,17 @@ export class PreviewManager {
           }
           await session.remoteStarting;
         }
-        res.writeHead(302,{Location:session.remotePreview.url,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();
+        // Return the isolated capability URL only to the authenticated launcher.
+        // Do not put the account access token in the iframe URL or a redirect query.
+        const remote = new URL(session.remotePreview.url);
+        if (remote.protocol !== 'https:' || remote.username || remote.password ||
+            remote.host === req.headers?.host) throw new Error('Invalid isolated preview origin');
+        if (launch) {
+          res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+          res.end(JSON.stringify({ url: remote.href, expiresAt: session.remotePreview.expiresAt, isolated: true }));
+        } else {
+          res.writeHead(302,{Location:remote.href,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();
+        }
       } catch {
         res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:'Isolated preview unavailable. Generated code is not served on the account origin.'}));
       }

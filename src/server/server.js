@@ -2021,11 +2021,31 @@ export class VirtualHouseServer {
         return;
       }
 
+      // Authenticated preview launch. Browser frame navigation cannot attach a bearer header.
+      if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/launch$/) && method === 'POST') {
+        const projectId = pathname.split('/')[3];
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
+        const effectiveTenantId = req.tenantId || req.user?.tenantId || req.headers?.['x-tenant-id'];
+        if (!this.authEnabled && process.env.NODE_ENV !== 'production') {
+          const project = await this.storage.getProject(projectId);
+          if (!project || (effectiveTenantId && project.tenant_id !== effectiveTenantId)) {
+            res.writeHead(404, {'Content-Type':'application/json','Cache-Control':'no-store'});
+            res.end(JSON.stringify({ error: 'Project not found' })); return;
+          }
+          res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'});
+          res.end(JSON.stringify({ url: '/api/projects/' + encodeURIComponent(projectId) + '/preview/', isolated: false }));
+          return;
+        }
+        await this.previewManager.handlePreviewRequest(req, res, projectId, '', effectiveTenantId, { launch: true });
+        return;
+      }
+
       // ── Project Live Preview (Dynamic Router & Proxy) ───────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview(\/.*)?$/)) {
         if (this.authEnabled && !this.authMiddleware.requireAuth(req, res)) return;
         const parts = pathname.split('/');
         const projectId = parts[3];
+        if (this.authEnabled && process.env.NODE_ENV === 'production' && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         const subpath = parts.slice(5).join('/') || query.file || '';
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'];
 

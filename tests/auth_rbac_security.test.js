@@ -488,16 +488,49 @@ describe('Phase 3 — Authentication, Authorization and RBAC Security Suite', ()
       assert.strictEqual(data.status, 'ONLINE');
     });
 
-    test('CSRF Defense: mutation without Authorization header or custom header is rejected (403)', async () => {
+    test('Unauthenticated mutation is rejected before CSRF validation (401)', async () => {
       // Send POST without Authorization header and without X-Requested-With
       const res = await fetch(`${baseUrl}/api/projects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'Malicious CSRF Project' })
       });
-      assert.strictEqual(res.status, 403);
+      assert.strictEqual(res.status, 401);
       const data = await res.json();
-      assert.strictEqual(data.code, 'CSRF_FAILED');
+      assert.strictEqual(data.code, 'UNAUTHORIZED');
+    });
+
+    test('authenticated preview launch is isolated, scoped and non-cacheable', async () => {
+      const manager = server.previewManager;
+      const originalSession = manager.getOrCreateSession;
+      const originalRestore = manager.ensureWorkspaceRestored;
+      const expiresAt = Date.now() + 180000;
+      let url = 'https://isolated-preview.example.invalid/test-capability/public/index.html';
+      manager.getOrCreateSession = async () => ({
+        touch() {}, runtimeType: 'static-spa', remotePreview: { url, expiresAt }
+      });
+      manager.ensureWorkspaceRestored = async () => {};
+      const endpoint = baseUrl + '/api/projects/' + projAId + '/preview/launch';
+      const launch = token => fetch(endpoint, {
+        method: 'POST',
+        headers: token ? { Authorization: 'Bearer ' + token } : { 'X-Requested-With': 'XMLHttpRequest' }
+      });
+      try {
+        assert.equal((await launch(null)).status, 401);
+        assert.equal((await launch(viewerToken)).status, 403);
+        const allowed = await launch(devToken);
+        assert.equal(allowed.status, 200);
+        assert.equal(allowed.headers.get('cache-control'), 'no-store');
+        assert.equal(allowed.headers.get('referrer-policy'), 'no-referrer');
+        assert.deepEqual(await allowed.json(), { url, expiresAt, isolated: true });
+        url = 'http://localhost/unsafe';
+        assert.equal((await launch(devToken)).status, 503);
+        url = 'https://' + new URL(baseUrl).host + '/unsafe';
+        assert.equal((await launch(devToken)).status, 503);
+      } finally {
+        manager.getOrCreateSession = originalSession;
+        manager.ensureWorkspaceRestored = originalRestore;
+      }
     });
 
     test('privilege escalation defense: VIEWER cannot modify project files (403 Forbidden)', async () => {
