@@ -19,7 +19,7 @@ test('runs remote command and stops sandbox; no host execution',async()=>{
  let stopped=false;let opts;let command;
  const create=async o=>{opts=o;return {mkDir:async()=>{},writeFiles:async()=>{},runCommand:async c=>{command=c;return {exitCode:0,stdout:async()=> 'pass',stderr:async()=>''}},stop:async()=>{stopped=true}}};
  const result=await runInVercelSandbox({executor,projectId:'proj-qa',command:'node --test',timeoutMs:15000,maxOutputBytes:100,create,env});
- assert.equal(result.exitCode,0);assert.equal(result.stdout,'pass');assert.equal(stopped,true);assert.equal(opts.networkPolicy,'deny-all');assert.equal(command.cmd,'timeout');assert.equal(command.cwd,'/vercel/sandbox/workspace');assert.equal(command.env,undefined);
+ assert.equal(result.exitCode,0);assert.equal(result.stdout,'pass');assert.equal(stopped,true);assert.equal(opts.networkPolicy,'deny-all');assert.equal(command.cmd,'sh');assert.match(command.args[1],/^cd \/vercel\/sandbox\/workspace && node --test$/);assert.equal(command.timeoutMs,15000);assert.equal(command.env,undefined);
 });
 test('remote provider failure is a failed result, not a host fallback',async()=>{
  const result=await runInVercelSandbox({executor,projectId:'proj-qa',command:'node --test',timeoutMs:1000,maxOutputBytes:100,create:async()=>{throw Error('provider unavailable')},env});
@@ -37,7 +37,7 @@ test('production backend refuses ordinary process jail without isolated config',
 test('preview uses a separate VM origin and capability path, not the platform origin',async()=>{
  let opts;let stopped=false;let uploaded=[];
  const create=async o=>{opts=o;return {mkDir:async()=>{},writeFiles:async f=>uploaded.push(...f),runCommand:async()=>({exitCode:0}),domain:()=> 'https://isolated-preview.example',stop:async()=>{stopped=true}}};
- const p=await createIsolatedPreview({executor,projectId:'proj-qa',create,env});
+ const p=await createIsolatedPreview({executor,projectId:'proj-qa',create,env,fetcher:async()=>({ok:true,body:{cancel:async()=>{}}})});
  assert.match(p.url,/^https:\/\/isolated-preview\.example\/[a-f0-9]{48}\/public\/index\.html$/);
  assert.equal(opts.networkPolicy,'deny-all');assert.deepEqual(opts.ports,[3000]);assert.ok(uploaded.find(f=>f.path==='synapse-preview.mjs'));assert.ok(!uploaded.some(f=>f.path.includes('.env')));
  await p.stop();assert.ok(stopped);

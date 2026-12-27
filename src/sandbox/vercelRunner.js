@@ -59,7 +59,7 @@ export async function runInVercelSandbox({ executor, projectId, command, timeout
     stage = 'upload';
     await upload(sandbox, copyWorkspace(executor, projectId));
     stage = 'execute';
-    const result = await sandbox.runCommand({cmd:'timeout',args:['--kill-after=2s',String(Math.ceil(timeoutMs/1000))+'s','sh','-c',command],cwd:'/vercel/sandbox/workspace'});
+    const result = await sandbox.runCommand({cmd:'sh',args:['-c','cd /vercel/sandbox/workspace && '+command],timeoutMs});
     const [stdout,stderr] = await Promise.all([result.stdout(),result.stderr()]);
     return { exitCode: result.exitCode, stdout: String(stdout).slice(0,maxOutputBytes), stderr: String(stderr).slice(0,maxOutputBytes), durationMs:Date.now()-began, timedOut:result.exitCode===124 || result.exitCode===137 };
   } catch(err) {
@@ -75,6 +75,9 @@ export async function runInVercelSandbox({ executor, projectId, command, timeout
 function staticPreviewServer(cap, names, entry) {
   return `import http from 'node:http';
 import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('./workspace/',import.meta.url));
 const cap = ${JSON.stringify(cap)};
 const allowed = new Set(${JSON.stringify(names)});
 const entry = ${JSON.stringify(entry)};
@@ -92,11 +95,11 @@ http.createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':mime[ext]||'application/octet-stream','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store',
     'Content-Security-Policy':"sandbox allow-scripts allow-forms allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors https://virtual-company-backend.onrender.com"});
   if(req.method==='HEAD') return res.end();
-  fs.createReadStream('/vercel/sandbox/workspace/'+file).pipe(res);
+  fs.createReadStream(path.join(root,file)).on('error',()=>res.destroy()).pipe(res);
 }).listen(3000,'0.0.0.0');`;
 }
 
-export async function createIsolatedPreview({executor,projectId,create = opts => Sandbox.create(opts),env=process.env}) {
+export async function createIsolatedPreview({executor,projectId,create = opts => Sandbox.create(opts),env=process.env,fetcher=fetch}) {
   const files=copyWorkspace(executor,projectId,true);
   const names=files.map(f=>f.path.slice('workspace/'.length));
   const entry=names.includes('public/index.html')?'public/index.html':names.includes('index.html')?'index.html':null;
@@ -111,8 +114,14 @@ export async function createIsolatedPreview({executor,projectId,create = opts =>
     stage='preview-start';
     await sandbox.runCommand({cmd:'node',args:['/vercel/sandbox/synapse-preview.mjs'],detached:true});
     stage='preview-readiness';
-    const ready=await sandbox.runCommand({cmd:'node',args:['-e',`(async()=>{for(let i=0;i<20;i++){try{const r=await fetch('http://127.0.0.1:3000/${capability}/${entry}');if(r.ok)return;}catch{}await new Promise(r=>setTimeout(r,250));}process.exit(1)})()`]});
-    if(ready.exitCode!==0) throw new Error('Isolated preview failed readiness check');
-    return { url:sandbox.domain(PREVIEW_PORT)+'/'+capability+'/'+entry, expiresAt:Date.now()+PREVIEW_TTL-45_000, stop:()=>sandbox.stop() };
+    const url=sandbox.domain(PREVIEW_PORT).replace(/\/$/,'')+'/'+capability+'/'+entry;
+    if (new URL(url).protocol !== 'https:') throw new Error('Invalid sandbox preview origin');
+    let ready=false;
+    for (let i=0;i<12;i++) {
+      try {const response=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(2000)});if(response.ok){ready=true;await response.body?.cancel();break;}await response.body?.cancel();}catch{}
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+    if (!ready) throw new Error('Isolated preview did not respond');
+    return { url, expiresAt:Date.now()+PREVIEW_TTL-45_000, stop:()=>sandbox.stop() };
   } catch(err) { if(sandbox) await sandbox.stop().catch(()=>{});console.warn('[isolated-preview] '+runnerErrorLabel(err,stage));throw err; }
 }
