@@ -487,7 +487,10 @@ export class VirtualHouseServer {
       });
 
       this.sseClients.add(res);
-      req.on('close', () => this.sseClients.delete(res));
+      // Keep proxies from dropping a quiet stream.
+      const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 20000);
+      heartbeat.unref?.();
+      req.on('close', () => { clearInterval(heartbeat); this.sseClients.delete(res); });
       return;
     }
 

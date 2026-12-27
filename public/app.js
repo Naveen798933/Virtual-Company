@@ -1302,6 +1302,23 @@
   }
 
   // --- DATA FETCHING & SYNCHRONIZATION ------------------------------------
+  // Events can be missed (page reload, dropped connection), so the office also
+  // follows the project's saved status.
+  function syncRunState() {
+    const status = state.activeProject?.status;
+    const busy = EMPLOYEES.some(e => e.state !== 'idle' && (e.status === 'WORKING' || ['working', 'testing'].includes(e.state)));
+    if (status === 'BUILDING' && !busy) {
+      const pm = EMPLOYEES.find(e => e.role === 'PM');
+      if (pm) Object.assign(pm, { status: 'WORKING', state: 'working', task: 'Build in progress' });
+    } else if (['FAILED', 'CANCELLED', 'PAUSED', 'READY_FOR_DEPLOYMENT', 'DEPLOYED', 'COMPLETED'].includes(status) && busy) {
+      releaseAgents(null, status === 'FAILED' ? 'Stopped: build error' : status === 'CANCELLED' ? 'Cancelled' : status === 'PAUSED' ? 'Paused' : 'Work completed');
+    }
+  }
+  setInterval(() => {
+    if (state.mode === 'live' && !document.hidden && state.activeProject?.status === 'BUILDING') fetchStatus();
+  }, 5000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchStatus(); });
+
   async function fetchStatus() {
     try {
       if(state.mode==='demo')return;
@@ -1316,6 +1333,7 @@
       state.files = data.files || [];
       state.gitLog = data.gitLog || [];
       state.llmMode = data.llmMode || 'SIMULATION';
+      syncRunState();
 
       updateHeaderStats();
       if(state.activeView==='tasks')renderTaskBoard();
@@ -1616,7 +1634,11 @@
       fetchStatus();
     } else if (eventType === 'PIPELINE_ERROR') {
       document.getElementById('office-stage-tag').textContent = 'STATUS: FAILED';
-      showCanvasToast(`❌ Build failed: ${payload.error || payload.message || 'see the activity log'}`);
+      const reason = String(payload.error || payload.message || 'see the activity log');
+      showCanvasToast(/live (ai )?generation|503|429|quota|timeout/i.test(reason)
+        ? '❌ The AI service could not finish this build. Press Retry in a minute.'
+        : `❌ Build failed: ${reason.slice(0, 160)}`);
+      fetchStatus();
       sound.playAlert();
     } else if (eventType === 'PIPELINE_PAUSED') {
       showCanvasToast('Workflow execution paused by operator');

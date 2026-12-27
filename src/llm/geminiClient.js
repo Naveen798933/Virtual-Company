@@ -86,7 +86,7 @@ export class GeminiClient {
         }
       };
 
-      const maxRetries = 1;
+      const maxRetries = 3; // Gemini 503 spikes often last several seconds
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         await this._enforceRateLimit();
 
@@ -100,8 +100,8 @@ export class GeminiClient {
           });
         } catch (fetchErr) {
           const isTimeout = fetchErr.name === 'TimeoutError' || fetchErr.code === 20;
-          if (attempt < maxRetries && isTimeout && callTimeoutMs <= 10000) {
-            console.warn(`[LLM] Request to ${modelName} timed out after ${callTimeoutMs}ms (attempt ${attempt + 1}/${maxRetries + 1}). Retrying once...`);
+          if (attempt < 1 && isTimeout && callTimeoutMs <= 10000) {
+            console.warn(`[LLM] Request to ${modelName} timed out after ${callTimeoutMs}ms (attempt ${attempt + 1}/2). Retrying once...`);
             await new Promise(r => setTimeout(r, 500));
             continue;
           }
