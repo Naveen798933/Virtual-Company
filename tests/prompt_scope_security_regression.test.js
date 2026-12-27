@@ -52,3 +52,29 @@ test('async project lookup enforces tenant boundary before project permission', 
   const allowed=await middleware.requireProjectAccess({user:{id:'owner-b',tenantId:'tenant-b',role:SystemRoles.DEVELOPER}},res,'p1',Permissions.PROJECT_READ);
   assert.equal(allowed,false);assert.equal(status,403);
 });
+
+
+test('live synthesis retries missing browser persistence with actionable feedback', async () => {
+  const synth = new SoftwareSynthesizer();
+  const lock = RequirementParser.parse(prompt);
+  let attempts = 0;
+  const response = {
+    apiJs: 'export const total = () => 0;',
+    testJs: "import { test } from 'node:test'; test('fixture', () => {});",
+    indexHtml: '<html><script type="module" src="./app.js"></script></html>',
+    styleCss: 'body {}',
+    appJs: ''
+  };
+  const llm = { simulationMode: false, async generate(options) {
+    attempts++;
+    if (attempts > 1) {
+      assert.match(options.userMessage, /missing requested browser persistence/);
+      response.appJs = 'const read = () => localStorage.getItem("entries"); const write = v => localStorage.setItem("entries", v);';
+    }
+    return {text:JSON.stringify(response),modelUsed:'test-model'};
+  }};
+  const result = await synth.synthesizeProject('Offline tracker', prompt, 'Web App', lock, llm);
+  assert.equal(attempts, 2);
+  assert.equal(result.generationAttempts, 2);
+  assert.ok(result.files.some(f=>f.path==='public/app.js' && f.content.includes('localStorage.setItem')));
+});

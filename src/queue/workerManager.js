@@ -282,7 +282,7 @@ export class WorkerManager {
         throw new UnrecoverableError('Job was cancelled during execution');
       }
 
-      if (!result || result.status === 'FAILED' || result.status === 'CANCELLED') {
+      if (!result || ['FAILED', 'CANCELLED', 'TESTS_FAILED'].includes(result.status) || result.testPassed === false || result.testsPassed === false) {
         throw new Error(`Orchestrator build did not succeed (status=${result?.status || 'UNKNOWN'})`);
       }
 

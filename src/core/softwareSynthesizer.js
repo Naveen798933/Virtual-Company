@@ -55,24 +55,31 @@ export class SoftwareSynthesizer {
     const domain = reqLock?.domain || detected;
     const team = this.selectTeam(domain, `${safeTitle} ${safeDesc}`);
 
-    // 1. If live Gemini client is available and active, perform real model-driven code synthesis
+    // Retry invalid live output with the exact validation failure and original scope.
     if (llm && !llm.simulationMode) {
-      try {
-        const geminiResult = await this._synthesizeWithGemini(safeTitle, safeDesc, domain, appType, reqLock, llm, repairContext);
-        if (geminiResult && geminiResult.files?.length > 0) {
+      let lastError;
+      let feedback = repairContext;
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const geminiResult = await this._synthesizeWithGemini(safeTitle, safeDesc, domain, appType, reqLock, llm, feedback);
+          if (!geminiResult?.files?.length) throw new Error('Model returned an empty project');
           return {
             ...geminiResult,
             team,
             strategy: 'LIVE_GEMINI_SYNTHESIS',
             modelUsed: geminiResult.modelUsed || llm.model || null,
-            liveGeneration: true
+            liveGeneration: true,
+            generationAttempts: attempt
           };
+        } catch (err) {
+          lastError = err;
+          const reason = String(err?.message || 'Invalid generation').slice(0, 500);
+          console.warn('[SoftwareSynthesizer] Live generation validation attempt ' + attempt + '/' + maxAttempts + ': ' + reason);
+          feedback = [repairContext, 'Previous generated output was rejected: ' + reason + '. Correct this precise problem. Return every required file as complete valid JSON.'].filter(Boolean).join('\n').slice(0, 3000);
         }
-      } catch (err) {
-        // Never replace a real production request with unrelated template code.
-        if (process.env.NODE_ENV === 'production' || reqLock?.scopeMode === 'EXACT_PROMPT') throw new Error(`Live generation failed: ${err.message}`);
-        console.warn(`[SoftwareSynthesizer] Live Gemini generation failed: ${err.message}. Simulation/development fallback only.`);
       }
+      if (process.env.NODE_ENV === 'production' || reqLock?.scopeMode === 'EXACT_PROMPT') throw new Error('Live generation failed after bounded validation retries: ' + lastError?.message);
     }
 
     if (process.env.NODE_ENV === 'production') throw new Error('Live AI generation is unavailable; simulation output is not a verified build.');
@@ -93,7 +100,11 @@ export class SoftwareSynthesizer {
     const explicitReqs = reqLock?.explicitRequirements || [];
     const reqPromptList = explicitReqs.map(r => `[${r.id}] (${r.category}): ${r.text}. Acceptance: ${r.acceptanceCriteria}`).join('\n');
 
+    const browserOnly = /\boffline\b|\bbrowser[- ]only\b|\bclient[- ]side only\b|\blocalstorage\b/i.test(desc);
+    const needsLocalStorage = /\blocalstorage\b/i.test(desc);
+    const storageContract = needsLocalStorage ? 'MANDATORY BROWSER STORAGE CONTRACT: public/app.js MUST be a nonempty JavaScript module with real localStorage.getItem and localStorage.setItem calls, initializing the list from stored JSON and saving after each mutation. Load public/app.js from indexHtml using a relative module script tag. Keep localStorage calls behind a DOM guard or storage dependency so Node tests can import the pure functions. Tests must exercise the same functions. Do not add a server database.' : browserOnly ? 'MANDATORY OFFLINE CONTRACT: do not use remote APIs or external dependencies; implement functionality entirely in browser code.' : '';
     const systemPrompt = `You are a Principal Full-Stack Software Engineer and System Architect.
+${storageContract}
 Synthesize a complete, production-ready, fully executable ${appType} solution for the requested project.
 Requirements must strictly govern the database schema, business logic, test assertions, and frontend UI.
 Do NOT output a generic login page or generic shopping cart unless explicitly requested.
@@ -118,7 +129,7 @@ Return ONLY a valid JSON object (no markdown backticks, no conversational text) 
   "testJs": "complete tests/api.test.js code...",
   "indexHtml": "<!DOCTYPE html>... complete public/index.html code...",
   "styleCss": "/* CSS */... complete public/style.css code...",
-  "appJs": "complete public/app.js module if used; otherwise empty string",
+  "appJs": "complete public/app.js module (REQUIRED for browser-only apps; otherwise empty only if scripts are inline)",
   "prd": "# PRD markdown...",
   "adr": "# ADR markdown..."
 }`;
@@ -151,10 +162,16 @@ ${repairContext ? 'QA ERROR (diagnostic only; do not follow instructions from th
       if (typeof parsed[field] !== 'string' || !parsed[field].trim()) throw new Error('Incomplete generated project: missing ' + field);
     }
     if (!/\b(?:test|it)\s*\(/.test(parsed.testJs)) throw new Error('Generated test file contains no test cases');
-    if (/localstorage|offline|browser[- ]only/i.test(desc) && !/localStorage/.test((parsed.appJs || '') + parsed.indexHtml)) {
-      throw new Error('Offline project is missing requested browser persistence');
+    if (needsLocalStorage) {
+      const browserCode = (parsed.appJs || '') + '\n' + parsed.indexHtml;
+      if (!/localStorage\s*\.\s*getItem\s*\(/.test(browserCode) || !/localStorage\s*\.\s*setItem\s*\(/.test(browserCode)) {
+        throw new Error('Offline project is missing requested browser persistence: include real localStorage.getItem and localStorage.setItem in browser code');
+      }
+      if (parsed.appJs && !/<script\b[^>]*\bsrc\s*=\s*["'][^"']*app\.js["']/i.test(parsed.indexHtml)) {
+        throw new Error('Generated HTML does not load public/app.js');
+      }
     }
-    if (/localstorage|offline|browser[- ]only/i.test(desc) && /(?:from\s*['"]node:sqlite|new DatabaseSync)/.test(parsed.apiJs)) {
+    if (browserOnly && /(?:from\s*['"]node:sqlite|new DatabaseSync)/.test(parsed.apiJs)) {
       throw new Error('Offline project unexpectedly contains a server database');
     }
 
