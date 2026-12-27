@@ -3,6 +3,7 @@ import { telemetry } from '../observability/telemetry.js';
 
 const OPENROUTER_ROLES = new Set(['PM', 'BA', 'BACKEND', 'FRONTEND', 'DESIGNER', 'CODE_REVIEWER', 'QA']);
 const OPENROUTER_MODEL = 'openrouter/free';
+const DEEPSEEK_PM_MODEL = 'deepseek/deepseek-v4-flash-0731:free';
 
 // No configurable model IDs or paid fallback arrays: the request must stay free.
 export class OpenRouterFreeClient {
@@ -13,7 +14,21 @@ export class OpenRouterFreeClient {
     this.cooldownUntil = 0;
   }
 
-  async generate({ systemPrompt, userMessage, temperature = 0.7, timeoutMs = 30000, maxOutputTokens = 8192, responseMimeType, responseJsonSchema }) {
+  async generate(params) {
+    const isPM = String(params.role || '').toUpperCase() === 'PM';
+    if (!isPM) return this._generate(params, OPENROUTER_MODEL);
+    try {
+      return await this._generate(params, DEEPSEEK_PM_MODEL);
+    } catch (err) {
+      // A shared quota or invalid credential cannot be fixed by changing models.
+      if (/quota|HTTP (?:401|402|403|429)|not configured|nonzero cost/i.test(err.message)) throw err;
+      const result = await this._generate(params, OPENROUTER_MODEL);
+      return { ...result, fallbackTriggered: true };
+    }
+  }
+
+  async _generate({ systemPrompt, userMessage, temperature = 0.7, timeoutMs = 30000, maxOutputTokens = 8192, responseMimeType, responseJsonSchema }, model) {
+    if (![OPENROUTER_MODEL, DEEPSEEK_PM_MODEL].includes(model)) throw new Error('Unapproved OpenRouter model');
     if (!this.apiKey) throw new Error('OpenRouter is not configured');
     const start = Date.now();
     this.timestamps = this.timestamps.filter(t => t > start - 86400000);
@@ -22,7 +37,7 @@ export class OpenRouterFreeClient {
     }
     this.timestamps.push(start); // Failed calls also consume free quota.
     const body = {
-      model: OPENROUTER_MODEL,
+      model,
       messages: [{ role: 'system', content: systemPrompt || '' }, { role: 'user', content: userMessage || '' }],
       temperature,
       max_tokens: maxOutputTokens,
@@ -50,7 +65,7 @@ export class OpenRouterFreeClient {
     const promptTokens = data.usage?.prompt_tokens || 0;
     const completionTokens = data.usage?.completion_tokens || 0;
     const tokensUsed = data.usage?.total_tokens || promptTokens + completionTokens;
-    const modelUsed = data.model || OPENROUTER_MODEL;
+    const modelUsed = data.model || model;
     const durationMs = Date.now() - start;
     telemetry.recordLlmGeneration({ model: modelUsed, provider: 'openrouter', promptTokens, completionTokens, totalTokens: tokensUsed, durationSeconds: durationMs / 1000 });
     return { text, tokensUsed, promptTokens, completionTokens, modelUsed, provider: 'openrouter', costUsd: 0, simulated: false, durationMs };
@@ -66,7 +81,7 @@ export class FreeRoleRouter {
   }
 
   getRoutingStatus() {
-    return { mode: this.simulationMode ? 'SIMULATION' : 'LIVE', openrouter: { configured: Boolean(this.openrouter.apiKey), model: OPENROUTER_MODEL, preferredRoles: [...OPENROUTER_ROLES] }, gemini: { configured: Boolean(this.gemini.apiKey), model: this.gemini.model, preferredRoles: ['ARCHITECT', 'DEVOPS'] } };
+    return { mode: this.simulationMode ? 'SIMULATION' : 'LIVE', openrouter: { configured: Boolean(this.openrouter.apiKey), model: OPENROUTER_MODEL, roleModels: { PM: DEEPSEEK_PM_MODEL }, preferredRoles: [...OPENROUTER_ROLES] }, gemini: { configured: Boolean(this.gemini.apiKey), model: this.gemini.model, preferredRoles: ['ARCHITECT', 'DEVOPS'] } };
   }
 
   async generate(params) {
@@ -80,7 +95,7 @@ export class FreeRoleRouter {
       try {
         const result = await client.generate(params);
         if (result.simulated || /simulation/i.test(result.provider || '') || !result.text?.trim()) throw new Error('No live response');
-        return { ...result, providerKey: provider, fallbackTriggered: provider !== order[0] };
+        return { ...result, providerKey: provider, fallbackTriggered: Boolean(result.fallbackTriggered || provider !== order[0]) };
       } catch {
         errors.push(provider);
       }

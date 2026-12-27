@@ -42,3 +42,27 @@ test('429 receives cooldown, and incomplete responses are rejected', async () =>
   const incomplete = new OpenRouterFreeClient({ apiKey: 'fake', fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] })) });
   await assert.rejects(incomplete.generate({}), /incomplete/);
 });
+
+test('PM selects DeepSeek free model and falls back only to free router if unavailable', async () => {
+  const models = [];
+  const client = new OpenRouterFreeClient({ apiKey: 'fake', fetchImpl: async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    models.push(body.model);
+    assert.equal(body.models, undefined);
+    assert.deepEqual(body.provider.max_price, { prompt: 0, completion: 0 });
+    if (models.length === 1) return new Response('', { status: 404 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"requirements":[]}' }, finish_reason: 'stop' }], usage: { cost: 0 } }));
+  } });
+  const result = await client.generate({ role: 'PM', model: 'paid-model', responseMimeType: 'application/json' });
+  assert.deepEqual(models, ['deepseek/deepseek-v4-flash-0731:free', 'openrouter/free']);
+  assert.equal(result.fallbackTriggered, true);
+  assert.equal(result.costUsd, 0);
+  assert.equal(result.modelUsed, 'openrouter/free');
+});
+
+test('PM quota failure does not burn a second shared-quota request', async () => {
+  let calls = 0;
+  const client = new OpenRouterFreeClient({ apiKey: 'fake', fetchImpl: async () => { calls++; return new Response('', { status: 429 }); } });
+  await assert.rejects(client.generate({ role: 'PM' }), /429/);
+  assert.equal(calls, 1);
+});
