@@ -3391,3 +3391,22 @@ body.reduced-motion *, body.reduced-motion canvas {
 
 
 
+
+/* Phone layout: stack the header, give the office real height */
+@media (max-width: 700px) {
+  html, body { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: auto; }
+  .company-app { height: auto; min-height: 100dvh; overflow: visible; }
+  .top-navbar { display: flex; flex-direction: column; align-items: stretch; height: auto; gap: 8px; padding: 10px; }
+  .top-navbar > * { min-width: 0; width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+  .top-navbar .brand-slogan { display: none; }
+  .top-navbar .nav-links-menu { display: flex; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  .top-navbar .nav-links-menu > * { flex: 0 0 auto; }
+  .office-canvas-viewport { flex: none; height: 62dvh; min-height: 420px; order: -1; touch-action: none; }
+}
+
+/* Give the office enough height to be seen whole */
+@media (min-width: 701px) {
+  html, body { height: auto; min-height: 100%; overflow-y: auto; }
+  .company-app { height: auto; min-height: 100dvh; overflow: visible; }
+  .office-canvas-viewport { flex: none; height: max(520px, 72dvh); }
+}
