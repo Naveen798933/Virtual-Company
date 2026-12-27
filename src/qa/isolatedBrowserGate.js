@@ -5,7 +5,12 @@ import { copyWorkspace, runnerOptions, runnerErrorLabel } from '../sandbox/verce
 const TOOL = 'qa-toolchain';
 const APP = '/tmp/synapse-qa-app';
 const URL = 'http://127.0.0.1:3001/';
-const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'];
+const BROWSER_PACKAGES = ['playwright-core@1.66.1'];
+// Official package/CDN and signed Ubuntu system repositories only, before project upload.
+export const BROWSER_INSTALL_HOSTS = ['registry.npmjs.org','cdn.playwright.dev','playwright.download.prss.microsoft.com','playwright.azureedge.net','archive.ubuntu.com','security.ubuntu.com','ports.ubuntu.com'];
+const BROWSER_ENV = {PLAYWRIGHT_BROWSERS_PATH:'0'};
+const BROWSER_CLI = TOOL+'/node_modules/playwright-core/cli.js';
+const APT_HTTPS = 'for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do if [ -f "$f" ]; then sed -i -e "s|http://archive.ubuntu.com|https://archive.ubuntu.com|g" -e "s|http://security.ubuntu.com|https://security.ubuntu.com|g" -e "s|http://ports.ubuntu.com|https://ports.ubuntu.com|g" "$f"; fi; done';
 export const browserRunnerSource = String.raw`
 import fs from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
@@ -16,12 +21,11 @@ let browser, staticHttpServer, launched=false;
 try {
   plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
   const {chromium:playwright}=await import('playwright-core');
-  const {default:chromium}=await import('@sparticuz/chromium');
   if(process.env.SYNAPSE_QA_STATIC==='1'){
     const {startStaticServer}=await import('./static.mjs');
     staticHttpServer=await startStaticServer(fileURLToPath(new URL('../workspace/public',import.meta.url)).replace(/\/$/,''));
   }
-  browser=await playwright.launch({executablePath:await chromium.executablePath(),args:[...chromium.args,'--no-proxy-server'],headless:true});
+  browser=await playwright.launch({args:['--no-proxy-server'],headless:true});
   launched=true;
   for (const viewport of [{width:1280,height:800},{width:390,height:844}]) {
     const context=await browser.newContext({viewport,serviceWorkers:'block'});
@@ -65,7 +69,11 @@ try {
     }
     await context.close();
   }
-}catch(e){failures.push('Browser runtime: '+String(e.message).slice(0,250));}
+}catch(e){
+  const msg=String(e.message);
+  const details=msg.split('\n').filter(line=>/\[err\]|error while loading shared libraries|fatal error|permission denied|signal=SIG/i.test(line)).slice(-3).join(' ').slice(0,350);
+  failures.push('Browser runtime: '+msg.split('\n')[0].slice(0,250)+(details?' | '+details:''));
+}
 finally{if(browser)await browser.close().catch(()=>{});if(staticHttpServer){staticHttpServer.closeAllConnections();await new Promise(resolve=>staticHttpServer.close(resolve));}}
 const result={browserRuntimeVerified:launched,passed:failures.length===0&&evidence.length===plan.length&&evidence.every(x=>x.passed),evidence,failures:failures.slice(0,20)};
 console.log('SYNAPSE_BROWSER_RESULT '+JSON.stringify(result));
@@ -90,10 +98,16 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
   const fail=reason=>({passed:false,browserRuntimeVerified:false,evidence:[],failures:[reason]});
   try{
     // Install only pinned trusted browser tooling before any generated code enters the VM.
-    sandbox=await create({...runnerOptions(env,[],240_000),networkPolicy:{allow:['registry.npmjs.org']}});
+    sandbox=await create({...runnerOptions(env,[],300_000),networkPolicy:{allow:BROWSER_INSTALL_HOSTS}});
     stage='browser-toolchain';
     const install=await sandbox.runCommand({cmd:'npm',args:['install','--prefix',TOOL,'--ignore-scripts','--no-audit','--no-fund','--save-exact','--registry=https://registry.npmjs.org',...BROWSER_PACKAGES],timeoutMs:100_000});
     if(install.exitCode!==0)return fail('Browser toolchain installation failed');
+    stage='browser-system-dependencies';
+    const deps=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; '+APT_HTTPS+'; node '+BROWSER_CLI+' install-deps chromium'],sudo:true,timeoutMs:100_000});
+    if(deps.exitCode!==0)return fail('Chromium Ubuntu system dependency installation failed (exit '+deps.exitCode+')');
+    stage='browser-binary';
+    const binary=await sandbox.runCommand({cmd:'node',args:[BROWSER_CLI,'install','chromium','--only-shell','--no-progress'],env:BROWSER_ENV,timeoutMs:100_000});
+    if(binary.exitCode!==0)return fail('Official Playwright Chromium installation failed (exit '+binary.exitCode+')');
     stage='deny-egress';
     await sandbox.update({networkPolicy:'deny-all'});
     // No generated source, credentials or package scripts were present during network provisioning.
@@ -120,7 +134,7 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
       if(ready.exitCode!==0)return fail('Generated dynamic application did not start (readiness exit '+ready.exitCode+(typeof command.exitCode==='number'?', server exit '+command.exitCode:'')+')');
     }
     stage='browser-execution';
-    const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs'],env:{SYNAPSE_QA_STATIC:dynamic?'0':'1'},timeoutMs:70_000});
+    const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs'],env:{...BROWSER_ENV,SYNAPSE_QA_STATIC:dynamic?'0':'1'},timeoutMs:70_000});
     const stdout=String(await result.stdout());
     const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
     if(!marker){
