@@ -131,14 +131,25 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     stage='browser-toolchain';
     const install=await sandbox.runCommand({cmd:'npm',args:['install','--prefix',TOOL,'--ignore-scripts','--no-audit','--no-fund','--save-exact','--registry=https://registry.npmjs.org',...BROWSER_PACKAGES],timeoutMs:100_000});
     if(install.exitCode!==0)return fail('Browser toolchain installation failed');
-    stage='browser-system-dependencies';
-    const deps=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; '+APT_HTTPS+'; node '+BROWSER_CLI+' install-deps chromium'],sudo:true,timeoutMs:100_000});
-    if(deps.exitCode!==0)return fail('Chromium Ubuntu system dependency installation failed (exit '+deps.exitCode+')');
     stage='browser-probe';
     let browserMode='packaged';
     const probe=mode=>sandbox.runCommand({cmd:'sh',args:['-c','cd '+TOOL+' && exec node --input-type=module -e "$1"','qa-probe',browserProbeSource],env:{...BROWSER_ENV,SYNAPSE_QA_CHROMIUM:mode},timeoutMs:35_000});
     const probePassed=async result=>result.exitCode===0&&String(await result.stdout()).includes('SYNAPSE_BROWSER_PROBE_OK');
-    const packaged=await probe(browserMode);
+    let packaged=await probe(browserMode);
+    if(!await probePassed(packaged)){
+      stage='browser-system-dependencies';
+      // Install system libraries only if the bundled browser fails its real launch probe.
+      const deps=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; '+APT_HTTPS+'; node '+BROWSER_CLI+' install-deps chromium'],sudo:true,timeoutMs:100_000});
+      // Even an interrupted install can leave the needed packages usable. The second
+      // real probe, not the apt exit status, decides whether it is safe to proceed.
+      stage='browser-probe-after-dependencies';
+      const reprobe=await probe(browserMode);
+      if(await probePassed(reprobe))packaged=reprobe;
+      else if(deps.exitCode!==0){
+        const detail=String(await reprobe.stdout()).split('\n').find(l=>l.startsWith('SYNAPSE_BROWSER_PROBE_FAILED '))?.slice(29,629)||'exit '+reprobe.exitCode;
+        return fail('Browser probe failed after dependency install (exit '+deps.exitCode+'): '+detail);
+      }else packaged=reprobe;
+    }
     if(!await probePassed(packaged)){
       const message=String(await packaged.stdout()).split('\n').find(l=>l.startsWith('SYNAPSE_BROWSER_PROBE_FAILED '))?.slice(29,629)||'exit '+packaged.exitCode;
       stage='browser-binary-fallback';

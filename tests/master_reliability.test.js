@@ -7,7 +7,7 @@ const files=[{path:'public/index.html',content:'<script type="module" src="app.j
 const plan=[{requirementId:'REQ-001',name:'add',steps:[{action:'fill',selector:'#input',value:'QA'},{action:'click',selector:'#add'},{action:'assertText',selector:'#list',value:'QA'}]}];
 test('rejects missing frontend module even if private module exists',()=>{assert.throws(()=>assertBrowserAssets(files),/public\/api.js/);assert.doesNotThrow(()=>assertBrowserAssets([...files,{path:'public/api.js',content:'export const foo=1;'}]));});
 test('browser test plan demands interactions and post-action evidence',()=>{assert.deepEqual(normalizeBrowserPlan(plan,['REQ-001']),plan);assert.throws(()=>normalizeBrowserPlan([{requirementId:'REQ-001',steps:[{action:'click',selector:'#add'},{action:'assertVisible',selector:'#list'}]}],['REQ-001']),/post-interaction/);assert.throws(()=>normalizeBrowserPlan(plan,['REQ-002']),/locked requirement/);});
-test('browser infrastructure fails closed and does not upload code before egress is denied',async()=>{const sequence=[];const executor={listFiles:()=>['public/index.html','public/app.js'],readFileSafely:()=>'<h1>QA</h1>'};const env={VERCEL_TOKEN:'fixture',VERCEL_TEAM_ID:'fixture',VERCEL_PROJECT_ID:'fixture'};const create=async opts=>{assert.deepEqual(opts.networkPolicy,{allow:BROWSER_INSTALL_HOSTS});assert.deepEqual(opts.ports,[]);return {runCommand:async c=>{sequence.push(c.cmd);return {exitCode:0,stdout:async()=>c.env?.SYNAPSE_QA_CHROMIUM?'SYNAPSE_BROWSER_PROBE_OK':''}},update:async p=>{sequence.push(p.networkPolicy);throw Error('policy update rejected')},mkDir:async()=>sequence.push('mkdir'),writeFiles:async()=>sequence.push('upload'),stop:async()=>sequence.push('stop')}};const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});assert.equal(result.passed,false);assert.equal(result.browserRuntimeVerified,false);assert.deepEqual(sequence,['npm','sh','sh','deny-all','stop']);});
+test('browser infrastructure fails closed and does not upload code before egress is denied',async()=>{const sequence=[];const executor={listFiles:()=>['public/index.html','public/app.js'],readFileSafely:()=>'<h1>QA</h1>'};const env={VERCEL_TOKEN:'fixture',VERCEL_TEAM_ID:'fixture',VERCEL_PROJECT_ID:'fixture'};const create=async opts=>{assert.deepEqual(opts.networkPolicy,{allow:BROWSER_INSTALL_HOSTS});assert.deepEqual(opts.ports,[]);return {runCommand:async c=>{sequence.push(c.cmd);return {exitCode:0,stdout:async()=>c.env?.SYNAPSE_QA_CHROMIUM?'SYNAPSE_BROWSER_PROBE_OK':''}},update:async p=>{sequence.push(p.networkPolicy);throw Error('policy update rejected')},mkDir:async()=>sequence.push('mkdir'),writeFiles:async()=>sequence.push('upload'),stop:async()=>sequence.push('stop')}};const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});assert.equal(result.passed,false);assert.equal(result.browserRuntimeVerified,false);assert.deepEqual(sequence,['npm','sh','deny-all','stop']);});
 test('passing node tests cannot claim untested UI requirements verified',()=>{const tracker=new CoverageTracker({explicitRequirements:[{id:'REQ-001',targetFile:'public/index.html',category:'UI'},{id:'REQ-002',targetFile:'public/index.html',category:'UI'}]});const sandbox={listFiles:()=>['public/index.html'],readFileSafely:()=>'<html>'+ 'x'.repeat(60)+'</html>'};tracker.verifyAgainstWorkspace(sandbox,'p',{passed:true,strictEvidence:true,nodeTestsPassed:true,browserReport:{passed:true,browserRuntimeVerified:true,evidence:[{requirementId:'REQ-001',name:'add item',passed:true}]}});assert.equal(tracker.get('REQ-001').status,'VERIFIED');assert.equal(tracker.get('REQ-002').status,'IMPLEMENTED');});
 
 import {sourceDigest} from '../src/qa/sourceDigest.js';
@@ -91,7 +91,7 @@ test('static browser gate invokes one trusted runner with egress denied and no g
  const env={VERCEL_TOKEN:'fixture',VERCEL_TEAM_ID:'fixture',VERCEL_PROJECT_ID:'fixture'};
  const create=async()=>({runCommand:async c=>{cmds.push(c);return {exitCode:0,stdout:async()=>c.env?.SYNAPSE_QA_STATIC==='1'?'SYNAPSE_BROWSER_RESULT '+JSON.stringify({passed:true,browserRuntimeVerified:true,evidence:[{requirementId:'REQ-001',passed:true}]}):c.env?.SYNAPSE_QA_CHROMIUM?'SYNAPSE_BROWSER_PROBE_OK':''}},update:async()=>sequence.push('deny'),mkDir:async()=>{},writeFiles:async()=>sequence.push('write'),stop:async()=>sequence.push('stop')});
  const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});
- assert.equal(result.passed,true);assert.equal(cmds.length,4);assert.equal(cmds[3].env.SYNAPSE_QA_STATIC,'1');assert.equal(cmds[0].args[2],'qa-toolchain');assert.equal(cmds[1].sudo,true);assert.ok(cmds[1].args[1].includes('install-deps chromium'));assert.equal(cmds[2].env.SYNAPSE_QA_CHROMIUM,'packaged');assert.equal(cmds[2].env.PLAYWRIGHT_BROWSERS_PATH,'0');assert.equal(cmds[3].env.SYNAPSE_QA_CHROMIUM,'packaged');assert.equal(cmds[3].env.PLAYWRIGHT_BROWSERS_PATH,'0');assert.deepEqual(cmds[3].args,['qa-toolchain/runner.mjs']);assert.deepEqual(sequence,['deny','write','write','stop']);
+ assert.equal(result.passed,true);assert.equal(cmds.length,3);assert.equal(cmds[2].env.SYNAPSE_QA_STATIC,'1');assert.equal(cmds[0].args[2],'qa-toolchain');assert.equal(cmds[1].env.SYNAPSE_QA_CHROMIUM,'packaged');assert.equal(cmds[1].env.PLAYWRIGHT_BROWSERS_PATH,'0');assert.equal(cmds[2].env.SYNAPSE_QA_CHROMIUM,'packaged');assert.equal(cmds[2].env.PLAYWRIGHT_BROWSERS_PATH,'0');assert.deepEqual(cmds[2].args,['qa-toolchain/runner.mjs']);assert.deepEqual(sequence,['deny','write','write','stop']);
 });
 
 import {preparePipelineTask} from '../src/core/orchestrator.js';
@@ -140,11 +140,27 @@ test('browser provider fallback requires a real successful probe before uploadin
    if(c.env?.SYNAPSE_QA_STATIC){events.push('run:'+c.env.SYNAPSE_QA_CHROMIUM);return {exitCode:0,stdout:async()=> 'SYNAPSE_BROWSER_RESULT '+JSON.stringify({passed:true,browserRuntimeVerified:true,evidence:[]})};}
    if(c.env?.SYNAPSE_QA_CHROMIUM==='packaged'){events.push('packaged');return {exitCode:1,stdout:async()=> 'SYNAPSE_BROWSER_PROBE_FAILED missing runtime'};}
    if(c.env?.SYNAPSE_QA_CHROMIUM==='official'){events.push('official');return {exitCode:0,stdout:async()=> 'SYNAPSE_BROWSER_PROBE_OK'};}
-   if(c.args?.includes('--only-shell'))events.push('download');
+   if(c.sudo)events.push('deps');if(c.args?.includes('--only-shell'))events.push('download');
    return {exitCode:0,stdout:async()=>''};
   },update:async()=>events.push('deny'),mkDir:async()=>{},writeFiles:async()=>events.push('upload'),stop:async()=>events.push('stop')
  });
  const result=await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create});
  assert.equal(result.passed,true);
- assert.deepEqual(events,['packaged','download','official','deny','upload','upload','run:official','stop']);
+ assert.deepEqual(events,['packaged','deps','packaged','download','official','deny','upload','upload','run:official','stop']);
+});
+
+test('an interrupted dependency install cannot prevent a verified browser from being used',async()=>{
+ let probes=0;const events=[];
+ const executor={listFiles:()=>['public/index.html'],readFileSafely:()=>'<h1>QA</h1>'};
+ const env={VERCEL_TOKEN:'fixture',VERCEL_TEAM_ID:'fixture',VERCEL_PROJECT_ID:'fixture'};
+ const create=async()=>({
+  runCommand:async c=>{
+   if(c.env?.SYNAPSE_QA_STATIC){events.push('run');return {exitCode:0,stdout:async()=> 'SYNAPSE_BROWSER_RESULT '+JSON.stringify({passed:true,browserRuntimeVerified:true,evidence:[]})};}
+   if(c.env?.SYNAPSE_QA_CHROMIUM==='packaged'){probes++;events.push('probe');return {exitCode:probes===1?1:0,stdout:async()=>probes===1?'SYNAPSE_BROWSER_PROBE_FAILED missing library':'SYNAPSE_BROWSER_PROBE_OK'};}
+   if(c.sudo){events.push('interrupted');return {exitCode:137,stdout:async()=>''};}
+   return {exitCode:0,stdout:async()=>''};
+  },update:async()=>events.push('deny'),mkDir:async()=>{},writeFiles:async()=>events.push('upload'),stop:async()=>events.push('stop')
+ });
+ assert.equal((await runIsolatedBrowserGate({executor,projectId:'fixture',plan,env,create})).passed,true);
+ assert.deepEqual(events,['probe','interrupted','probe','deny','upload','upload','run','stop']);
 });
