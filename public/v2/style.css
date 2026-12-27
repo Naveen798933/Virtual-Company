@@ -94,7 +94,7 @@ body.pulse-v2-body {
 .nav-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   flex-wrap: nowrap;
 }
@@ -102,10 +102,19 @@ body.pulse-v2-body {
 .control-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.8rem;
+  gap: 5px;
+  font-size: 0.78rem;
   color: var(--text-muted);
   white-space: nowrap;
+  min-width: 0;
+}
+
+.v2-navbar .glass-select {
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 5px 8px;
+  font-size: 0.78rem;
 }
 
 .glass-select, .glass-input {
@@ -127,9 +136,20 @@ body.pulse-v2-body {
 .status-indicator {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.8rem;
+  gap: 5px;
+  font-size: 0.75rem;
   color: var(--accent-emerald);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1360px) {
+  .control-group label {
+    display: none;
+  }
+  .v2-navbar .glass-select {
+    max-width: 150px;
+  }
 }
 
 .pulse-dot {
