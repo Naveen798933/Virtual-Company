@@ -533,6 +533,7 @@
 
   // Draw living office scene
   function renderOffice(timestamp) {
+    if (window.office3dActive) { requestAnimationFrame(renderOffice); return; }
     const rect = viewport.getBoundingClientRect();
     const width = rect.width;
     const height = rect.height;
@@ -1191,6 +1192,16 @@
     updateZoomDisplay();
   }
 
+  // Read-only view of the roster for the 3D office (js/office3d.js)
+  window.officeBridge = {
+    agents: () => EMPLOYEES.map(e => ({
+      id: e.id, name: e.name, role: e.role, task: e.task || '',
+      busy: ['working', 'testing', 'meeting'].includes(e.state) || e.status === 'WORKING',
+      color: e.avatarColor, shirt: e.suitColor, hair: e.hairColor
+    })),
+    select: id => { const emp = EMPLOYEES.find(e => e.id === id); if (emp) selectEmployee(emp); }
+  };
+
   function selectEmployee(emp) {
     state.selectedEmployee = emp;
     const drawer = document.getElementById('employee-drawer');
@@ -1464,6 +1475,7 @@
         });
         showCanvasToast(`Task Handoff: ${fromEmp.name} ➔ ${toEmp.name}`);
         sound.playHandoff();
+        window.dispatchEvent(new CustomEvent('office:handoff', { detail: { from: fromEmp.id, to: toEmp.id } }));
       }
     } else if (eventType === 'agent.working') {
       const emp = EMPLOYEES.find(e => e.role === payload.agentRole);

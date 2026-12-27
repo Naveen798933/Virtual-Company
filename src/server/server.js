@@ -2467,7 +2467,8 @@ export class VirtualHouseServer {
 
     if (finalExt === '.html') headers['Cache-Control']='no-cache';
     if (['.js', '.css', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.woff', '.woff2', '.ico'].includes(finalExt)) {
-      headers['Cache-Control'] = ['.js', '.css'].includes(finalExt) ? 'no-cache' : 'public, max-age=3600';
+      headers['Cache-Control'] = pathname.startsWith('/vendor/') ? 'public, max-age=604800'
+        : ['.js', '.css'].includes(finalExt) ? 'no-cache' : 'public, max-age=3600';
     }
 
     try {
