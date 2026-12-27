@@ -2995,10 +2995,10 @@
   // --- TASK BOARD CONTROLLER -----------------------------------------------
   async function renderTaskBoard() {
     const selected=state.activeProject?.id;
-    let tasks=[];
+    let tasks=[], loadFailed=false;
     if(state.mode==='live' && selected){
-      try{const res=await fetch('/api/projects/'+encodeURIComponent(selected)+'/tasks');if(res.ok){const data=await res.json();tasks=data.tasks||[];}}catch{}
-      if(state.activeProject?.id!==selected)return;
+      try{const res=await fetch('/api/projects/'+encodeURIComponent(selected)+'/tasks');if(res.ok){const data=await res.json();tasks=Array.isArray(data.tasks)?data.tasks:[];}else loadFailed=true;}catch{loadFailed=true;}
+      if(state.activeProject?.id!==selected || state.mode!=='live')return;
     }
     const taskColumns={PENDING:'backlog',READY:'assigned',RUNNING:'progress',COMPLETED:'completed',FAILED:'qa',BLOCKED:'qa'};
     tasks=tasks.map(t=>({...t,rawStatus:t.status,status:taskColumns[t.status]||'backlog'}));
@@ -3040,11 +3040,14 @@
       columns[task.status]?.appendChild(card);
     });
 
-    if(!tasks.length && columns.backlog){const msg=document.createElement("p");msg.className="card-title";msg.textContent=state.mode==="demo"?"Demo mode — no live task records":"No live tasks yet. Sign in and select or build a project.";columns.backlog.appendChild(msg);}
+    if(!tasks.length && columns.backlog){const msg=document.createElement("p");msg.className="card-title";msg.textContent=loadFailed?"Could not load live tasks. Retrying…":state.mode==="demo"?"Demo mode — no live task records":selected?"No tasks recorded for this project yet.":"Select or build a project to view tasks.";columns.backlog.appendChild(msg);}
     Object.keys(counts).forEach(k => {
       const el = document.getElementById(`count-${k}`);
       if (el) el.textContent = counts[k];
     });
+    for(const [id,value] of Object.entries({"stat-tasks-total":tasks.length,"stat-tasks-active":counts.assigned+counts.progress+counts.review,"stat-tasks-completed":counts.completed})){
+      const node=document.getElementById(id);if(node)node.textContent=loadFailed?"—":String(value);
+    }
   }
 
   // --- TEAM ROSTER VIEW CONTROLLER -----------------------------------------

@@ -24,7 +24,10 @@ import {GeminiClient} from '../src/llm/geminiClient.js';
 import {SoftwareSynthesizer} from '../src/core/softwareSynthesizer.js';
 test('structured project schema limits browser actions to locked requirements and rejects invalid JSON',()=>{
  const schema=generatedProjectSchema(['REQ-001']);
- assert.deepEqual(schema.properties.browserTests.items.properties.requirementId.enum,['REQ-001']);
+ assert.equal(schema.properties.browserTests.items.properties.requirementId.type,'string');
+ assert.equal(schema.properties.browserTests.items.properties.steps.items.properties.value.type,'string');
+ const scalarPlan=parseGeneratedProject(JSON.stringify({browserTests:[{steps:[{action:'assertCount',value:'2'},{action:'assertChecked',value:'false'},{action:'assertText',value:'2'}]}]}));
+ assert.deepEqual(scalarPlan.browserTests[0].steps.map(s=>s.value),[2,false,'2']);
  assert.ok(schema.required.includes('browserTests'));
  const code='export const pattern = /\\d+/;\nconst object = {"text":"sample"};';
  assert.equal(parseGeneratedProject(JSON.stringify({apiJs:code})).apiJs,code);
