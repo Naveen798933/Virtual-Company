@@ -1100,10 +1100,10 @@
     const first = tourStep === -1;
     tourStep = step;
     const dept = DEPARTMENTS[TOUR[step]];
-    state.camera.targetX = dept.center.x;
-    state.camera.targetY = dept.center.y;
+    state.camera.targetX = dept.x + dept.w / 2;
+    state.camera.targetY = dept.y + dept.h / 2;
     state.camera.targetZoom = Math.min(1.45, width / (dept.w + 24));
-    if (first) Object.assign(state.camera, { x: dept.center.x, y: dept.center.y, zoom: state.camera.targetZoom });
+    if (first) Object.assign(state.camera, { x: dept.x + dept.w / 2, y: dept.y + dept.h / 2, zoom: state.camera.targetZoom });
   }
   viewport.addEventListener('touchstart', (e) => {
     tourStopped = true;
