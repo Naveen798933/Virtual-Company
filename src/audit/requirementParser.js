@@ -185,7 +185,7 @@ Respond with ONLY a raw JSON object (no markdown backticks, no extra text) match
       // The original prompt remains authoritative when the user specifies exact constraints.
       if (RequirementParser.hasExplicitConstraints(raw)) {
         const locked = RequirementParser.parse(raw, { ...projectContext, strictScope: true });
-        return { ...locked, source: 'GEMINI_ANALYSIS_PROMPT_LOCK', modelAnalysis: 'structured_response_received' };
+        return { ...locked, source: result.provider === 'openrouter' ? 'OPENROUTER_ANALYSIS_PROMPT_LOCK' : 'GEMINI_ANALYSIS_PROMPT_LOCK', modelProvider: result.provider || null, modelUsed: result.modelUsed || null, modelAnalysis: 'structured_response_received' };
       }
       if (parsed && Array.isArray(parsed.requirements) && parsed.requirements.length > 0) {
         const lockId = `lock-${crypto.randomUUID().slice(0, 8)}`;
@@ -247,7 +247,9 @@ Respond with ONLY a raw JSON object (no markdown backticks, no extra text) match
           allowedFiles: RequirementParser.extractAllowedFiles(domain, projectContext),
           traceabilityMatrix,
           isLocked: true,
-          source: 'GEMINI_LLM_ANALYSIS'
+          source: result.provider === 'openrouter' ? 'OPENROUTER_LLM_ANALYSIS' : 'GEMINI_LLM_ANALYSIS',
+          modelProvider: result.provider || null,
+          modelUsed: result.modelUsed || null
         };
       }
     } catch (err) {

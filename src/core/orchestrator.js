@@ -11,6 +11,7 @@ import { ApprovalManager, GatedActions } from '../approval/approvalManager.js';
 import { AgentFactory, AgentRoles } from '../agents/agentFactory.js';
 import { GeminiClient } from '../llm/geminiClient.js';
 import { ModelGateway } from '../llm/modelGateway.js';
+import { FreeRoleRouter } from '../llm/freeRoleRouter.js';
 import { EventBus, BusEvents } from './eventBus.js';
 import { PipelineDAG, StageDefinitions } from './pipelineDAG.js';
 import { GitManager } from '../git/gitManager.js';
@@ -72,6 +73,8 @@ export class Orchestrator {
     this.team = this.agentFactory.createFullTeam();
     if (options.llm) {
       this.llm = options.llm;
+    } else if (process.env.OPENROUTER_API_KEY) {
+      this.llm = new FreeRoleRouter();
     } else if (process.env.ENABLE_V2_MULTI_MODEL_GATEWAY === 'true') {
       this.llm = new ModelGateway();
     } else {
@@ -331,6 +334,7 @@ export class Orchestrator {
 
       // Generate a fix via LLM
       const fixResult = await this.llm.generate({
+        role: 'BACKEND',
         systemPrompt: this.team.backend.systemPrompt,
         userMessage: `The following tests FAILED in the sandbox. Fix the implementation:\n\nSTDERR:\n${run.stderr}\n\nSTDOUT:\n${run.stdout}\n\nProject: ${project.name}`
       });
@@ -674,6 +678,8 @@ export class Orchestrator {
 
       const reqLock = await RequirementParser.parseWithLLM(fullPrompt, this.llm, { projectId });
       diagnosticRecord.domain = reqLock.domain;
+      diagnosticRecord.requirementProvider = reqLock.modelProvider || null;
+      diagnosticRecord.requirementModel = reqLock.modelUsed || null;
       diagnosticRecord.extractedRequirementCount = (reqLock.explicitRequirements || []).length;
       diagnosticRecord.requirementIds = (reqLock.explicitRequirements || []).map(r => r.id);
 
@@ -688,6 +694,8 @@ export class Orchestrator {
       diagnosticRecord.selectedStrategy = synthesized.strategy;
       diagnosticRecord.actualGeminiModelUsed = synthesized.modelUsed || (this.llm && !this.llm.simulationMode ? this.llm.model : null);
       diagnosticRecord.liveGeneration = Boolean(synthesized.liveGeneration);
+      diagnosticRecord.generationProvider = synthesized.modelProvider || null;
+      diagnosticRecord.generationModel = synthesized.modelUsed || null;
       const teamRoles = synthesized.team;
 
       this.eventBus.publish('team.mobilized', {

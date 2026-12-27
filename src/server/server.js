@@ -11,6 +11,7 @@ import { ApprovalManager, GatedActions, ApprovalRequiredError } from '../approva
 import { AgentFactory, AgentRoles } from '../agents/agentFactory.js';
 import { GeminiClient } from '../llm/geminiClient.js';
 import { ModelGateway } from '../llm/modelGateway.js';
+import { FreeRoleRouter } from '../llm/freeRoleRouter.js';
 import { EventBus, BusEvents } from '../core/eventBus.js';
 import { Orchestrator } from '../core/orchestrator.js';
 import { StageDefinitions } from '../core/pipelineDAG.js';
@@ -125,10 +126,12 @@ export class VirtualHouseServer {
     const hasLiveKey = Boolean(process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith('mock_'));
     const defaultSimulation = options.simulationMode !== undefined
       ? Boolean(options.simulationMode)
-      : (!hasLiveKey || process.env.SIMULATION_MODE === 'true');
+      : ((!hasLiveKey && !process.env.OPENROUTER_API_KEY) || process.env.SIMULATION_MODE === 'true');
 
     if (options.llm) {
       this.llm = options.llm;
+    } else if (process.env.OPENROUTER_API_KEY) {
+      this.llm = new FreeRoleRouter({ simulationMode: defaultSimulation });
     } else if (process.env.ENABLE_V2_MULTI_MODEL_GATEWAY === 'true') {
       this.llm = new ModelGateway({ simulationMode: defaultSimulation });
     } else {
@@ -909,6 +912,7 @@ export class VirtualHouseServer {
           gitLog,
           stageDefinitions: StageDefinitions,
           llmMode: this.llm.simulationMode ? 'SIMULATION' : 'LIVE',
+          llmRouting: this.llm.getRoutingStatus?.() || null,
           employees: OFFICE_EMPLOYEES,
           team: Object.values(this.team).map(a => ({
             role: a.role, name: a.name, systemPrompt: a.systemPrompt
@@ -2528,7 +2532,7 @@ export class VirtualHouseServer {
         });
         if (process.env.NODE_ENV !== 'test') {
           console.log(`[HTTP Server] AI Virtual Software House Control Center live at http://${this.host}:${this.port}`);
-          console.log(`[LLM] Mode: ${this.llm.simulationMode ? '🤖 Intelligent Simulation (set GEMINI_API_KEY for live mode)' : '⚡ Live Gemini API'}`);
+          console.log(`[LLM] Mode: ${this.llm.simulationMode ? '🤖 Intelligent Simulation (set GEMINI_API_KEY for live mode)' : '⚡ Live AI API'}`);
         }
         resolve(`http://${this.host}:${this.port}`);
       });
