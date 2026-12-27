@@ -2448,7 +2448,7 @@ export class VirtualHouseServer {
     };
 
     if (['.js', '.css', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.woff', '.woff2', '.ico'].includes(finalExt)) {
-      headers['Cache-Control'] = 'public, max-age=3600';
+      headers['Cache-Control'] = ['.js', '.css'].includes(finalExt) ? 'no-cache' : 'public, max-age=3600';
     }
 
     try {
