@@ -55,3 +55,16 @@ test('synthesis retries malformed structured response without claiming success',
  const result=await new SoftwareSynthesizer().synthesizeProject('Notes','Create a notes app','Web App',lock,llm);
  assert.equal(calls,2);assert.equal(result.generationAttempts,2);assert.deepEqual(result.browserPlan,plan);
 });
+
+import {deliverBrowserOnlyModule} from '../src/qa/generatedAssets.js';
+test('explicit browser-only shared logic is delivered as public module and node re-export',async()=>{
+ const payload={apiJs:'export function load(){return JSON.parse(localStorage.getItem("books")||"[]")} export function save(items){localStorage.setItem("books",JSON.stringify(items))}',serverJs:'',appJs:'import {load,save} from "../src/api.js"; save(load());',indexHtml:'<script type="module" src="app.js"></script>',styleCss:'body{color:black}',testJs:'import {test} from "node:test"; import {load} from "../src/api.js"; test("load",()=>{});'};
+ const generated=await new SoftwareSynthesizer()._synthesizeWithGemini('Book tracker','Browser-only offline book tracker with localStorage','LIBRARY','Web App',{}, {generate:async()=>({text:JSON.stringify(payload),provider:'gemini'})});
+ const out=Object.fromEntries(generated.files.map(f=>[f.path,f.content]));
+ assert.equal(out['public/api.js'],payload.apiJs);
+ assert.match(out['public/app.js'],/from "\.\/api\.js"/);
+ assert.match(out['src/api.js'],/export \* from "\.\.\/public\/api\.js"/);
+ assert.doesNotThrow(()=>assertBrowserAssets(generated.files));
+ assert.throws(()=>deliverBrowserOnlyModule({...payload,serverJs:'server code'}),/server code/);
+ assert.throws(()=>deliverBrowserOnlyModule({...payload,apiJs:'import fs from "node:fs"; export const x=1;'}),/server-only dependencies/);
+});

@@ -50,3 +50,34 @@ export function normalizeBrowserPlan(raw, requirementIds = []) {
     return {requirementId:test.requirementId,name:String(test.name||'Browser test '+(i+1)).slice(0,120),steps};
   });
 }
+
+// Only explicitly browser-only projects may deliver their generated shared logic
+// as a public module. Never expose server-backed src/ files via this helper.
+export function deliverBrowserOnlyModule(parsed) {
+  if (typeof parsed.serverJs === 'string' && parsed.serverJs.trim()) {
+    throw new Error('Browser-only project unexpectedly contains server code');
+  }
+  const api = parsed.apiJs;
+  const app = parsed.appJs || '';
+  const html = parsed.indexHtml;
+  // Rewrite only module specifiers targeting the generated shared API file.
+  const spec = /((?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["'])(?:\.\.\/src\/api\.js|\/src\/api\.js|\.\/src\/api\.js|\.\/api\.js|\/api\.js)(?=["'])/g;
+  let used = false;
+  const rewrite = source => source.replace(spec, (_, prefix) => {
+    used = true;
+    return prefix + './api.js';
+  });
+  const appJs = rewrite(app);
+  const indexHtml = rewrite(html);
+  if (!used) return {apiJs:api,appJs,indexHtml,publicApiJs:null};
+  if (/\b(?:process\s*\.\s*env|require\s*\(|DatabaseSync)\b|(?:from|import)\s*["']node:|(?:from|import)\s*["'](?:\.\/|\.\.\/public\/)app\.js["']/.test(api)) {
+    throw new Error('Generated shared browser logic contains server-only dependencies or a circular app import');
+  }
+  // A generated module, not pre-existing private server source. Asset validation
+  // rejects any remaining missing, bare, remote or private dependencies.
+  const defaultExport = /\bexport\s+default\b|\bas\s+default\b/.test(api);
+  return {
+    appJs,indexHtml,publicApiJs:api,
+    apiJs:'export * from "../public/api.js";\n'+(defaultExport?'export { default } from "../public/api.js";\n':'')
+  };
+}
