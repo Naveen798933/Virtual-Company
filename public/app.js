@@ -488,6 +488,18 @@
     reducedMotion: false
   };
 
+  // Preserve animated demo personas separately from actual activity.
+  const demoEmployees = EMPLOYEES.map(e=>({id:e.id,task:e.task,status:e.status,state:e.state,completion:e.completion,thoughts:[...e.thoughts]}));
+  function resetEmployeeActivity(demo=false) {
+    EMPLOYEES.forEach(e=>{
+      const seed=demoEmployees.find(x=>x.id===e.id);
+      if(demo) Object.assign(e, {...seed,thoughts:[...seed.thoughts]});
+      else Object.assign(e,{task:'Awaiting project activity',status:'IDLE',state:'idle',completion:0,thoughts:[]});
+    });
+    const ticker=document.getElementById('ticker-thought-text');
+    if(ticker) ticker.textContent=demo?'Demo simulation — example activity':'Waiting for real project activity';
+  }
+  resetEmployeeActivity();
   // --- OFFICE CANVAS RENDERER ---------------------------------------------
   const canvas = document.getElementById('office-canvas');
   const ctx = canvas.getContext('2d');
@@ -1196,14 +1208,14 @@
 
     // Skills
     const skillsContainer = document.getElementById('drawer-skills');
-    skillsContainer.innerHTML = emp.skills.map(s => `<span class="skill-tag">${s}</span>`).join('');
+    skillsContainer.innerHTML = emp.skills.map(s => `<span class="skill-tag">${escapeHtml(s)}</span>`).join('');
 
     // Thoughts
     const thoughtsContainer = document.getElementById('drawer-thoughts');
     thoughtsContainer.innerHTML = emp.thoughts.map(t => `
       <div class="drawer-thought-item">
         <span class="thought-time">Recent</span>
-        <p class="thought-msg">"${t}"</p>
+        <p class="thought-msg">"${escapeHtml(t)}"</p>
       </div>
     `).join('');
 
@@ -1225,7 +1237,7 @@
 
   document.getElementById('btn-drawer-ping-agent')?.addEventListener('click', () => {
     if (state.selectedEmployee) {
-      showCanvasToast(`Pinged ${state.selectedEmployee.name} (${state.selectedEmployee.role})`);
+      showCanvasToast(state.mode==='demo'?`Demo ping: ${state.selectedEmployee.name}`:`${state.selectedEmployee.name}: ${state.selectedEmployee.status}. Direct agent messaging is not connected.`);
       sound.playClick();
     }
   });
@@ -1281,10 +1293,12 @@
   // --- DATA FETCHING & SYNCHRONIZATION ------------------------------------
   async function fetchStatus() {
     try {
-      const res = await fetch('/api/status');
-      if (!res.ok) return;
+      if(state.mode==='demo')return;
+      const selected=state.activeProject?.id;
+      const res = await fetch('/api/status'+(selected?'?projectId='+encodeURIComponent(selected):''));
+      if (!res.ok) { if(res.status===404&&selected){state.activeProject=null;return fetchStatus();} return; }
       const data = await res.json();
-
+      if(state.activeProject?.id && state.activeProject.id!==selected)return;
       state.activeProject = data.activeProject;
       state.budget = data.budgetSummary;
       state.approvals = data.pendingApprovals || [];
@@ -1293,6 +1307,7 @@
       state.llmMode = data.llmMode || 'SIMULATION';
 
       updateHeaderStats();
+      if(state.activeView==='tasks')renderTaskBoard();
     } catch (_) {}
   }
 
@@ -1342,7 +1357,7 @@
     const sse = window.SynapseAuth?.openEventStream('/api/stream') || new EventSource('/api/stream');
 
     sse.onmessage = (e) => {
-      handleSSEEvent('message', e.data);
+      if(state.mode==='live')handleSSEEvent('message', e.data);
     };
 
     const trackedEvents = [
@@ -1351,7 +1366,7 @@
       'review.started', 'test.started', 'test.passed', 'approval.required',
       'deployment.completed', 'task.completed', 'STAGE_STARTED', 'STAGE_COMPLETED',
       'AGENT_THOUGHT', 'TEST_PASSED', 'GIT_COMMIT', 'APPROVAL_REQUIRED',
-      'PROJECT_CREATED', 'PIPELINE_COMPLETE', 'FILE_MODIFIED', 'preview.ready',
+      'PROJECT_CREATED', 'PIPELINE_COMPLETE', 'FILE_MODIFIED', 'preview.ready','preview.inspectable',
       'preview.updated', 'preview.error', 'preview.restarted',
       'FEATURE_BUILD_STARTED', 'REQUIREMENT_LOCKED', 'AUDIT_ITERATION_STARTED',
       'SELF_HEAL_TRIGGERED', 'AUDIT_VERIFIED', 'AUDIT_FAILED', 'AUDIT_BLOCKED', 'AUDIT_COMPLETE',
@@ -1363,6 +1378,8 @@
       sse.addEventListener(evtName, (e) => {
         try {
           const payload = JSON.parse(e.data);
+          if(state.mode!=='live')return;
+          if(state.activeProject?.id && payload.projectId && payload.projectId!==state.activeProject.id && evtName!=='PROJECT_CREATED')return;
           handleSSEEvent(evtName, payload);
         } catch (_) {}
       });
@@ -1526,6 +1543,8 @@
           }
         }, 800);
       }
+    } else if (eventType === 'preview.inspectable') {
+      showCanvasToast('Preview artifacts available, but required QA failed. Not deployment-ready.');
     } else if (eventType === 'preview.ready' || eventType === 'preview.updated') {
       updateStageStepper('STAGE_PREVIEW', 'COMPLETED');
       showCanvasToast('🎉 Working software preview compiled and live in Build Studio!');
@@ -1587,8 +1606,10 @@
         if (emp.thoughts.length > 5) emp.thoughts.pop();
       }
     } else if (eventType === 'PIPELINE_COMPLETE') {
-      updateStageStepper('STAGE_PREVIEW', 'COMPLETED');
-      showCanvasToast('Autonomous development complete. Ready for preview or export.');
+      const ready=payload.testsPassed===true && payload.status==='READY_FOR_DEPLOYMENT';
+      if(ready)updateStageStepper('STAGE_PREVIEW', 'COMPLETED');
+      else document.getElementById('office-stage-tag').textContent='STATUS: QA FAILED';
+      showCanvasToast(ready?'Required QA gates passed. Ready for preview or export.':'Build blocked: required QA verification failed. Inspect report.');
       sound.playChime();
       fetchStatus();
       refreshBuildStudio();
@@ -1640,7 +1661,7 @@
       showCanvasToast('🎉 Background project generation job completed successfully!');
       sound.playChime();
       fetchStatus();
-      if (state.activeProject) loadProjectData(state.activeProject.id);
+      if (state.activeView==='build') refreshBuildStudio();
     } else if (eventType === 'job.failed') {
       const stageTag = document.getElementById('office-stage-tag');
       if (stageTag) stageTag.textContent = 'STATUS: FAILED';
@@ -1679,7 +1700,7 @@
           showCanvasToast('🎉 Project generation complete!');
           sound.playChime();
           fetchStatus();
-          if (projectId) loadProjectData(projectId);
+          if (projectId && state.activeView==='build') refreshBuildStudio();
         } else if (job.status === 'FAILED') {
           clearInterval(currentJobPollTimer);
           currentJobPollTimer = null;
@@ -1703,7 +1724,7 @@
     const str = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const line = document.createElement('div');
     line.className = 'log-line';
-    line.innerHTML = `<span style="color:#64748b">[${time}]</span> <span style="color:#38bdf8;font-weight:700">[${type}]</span> <span style="color:#cbd5e1">${str.slice(0, 160)}</span>`;
+    line.innerHTML = `<span style="color:#64748b">[${time}]</span> <span style="color:#38bdf8;font-weight:700">[${escapeHtml(type)}]</span> <span style="color:#cbd5e1">${escapeHtml(str.slice(0, 160))}</span>`;
     terminal.appendChild(line);
     terminal.scrollTop = terminal.scrollHeight;
   }
@@ -1787,13 +1808,13 @@
       <div class="plan-section-block">
         <h4>1. ESSENTIAL CLARIFYING QUESTIONS</h4>
         <ul style="padding-left: 18px; color: #cbd5e1; font-size: 12px; margin-bottom: 6px;">
-          ${data.clarifyingQuestions.map(q => `<li style="margin-bottom: 4px;">${q}</li>`).join('')}
+          ${data.clarifyingQuestions.map(q => `<li style="margin-bottom: 4px;">${escapeHtml(q)}</li>`).join('')}
         </ul>
       </div>
 
       <div class="plan-section-block">
         <h4>2. PRODUCT REQUIREMENTS & ARCHITECTURE SPECIFICATION</h4>
-        <pre style="background:#030712;padding:10px;border-radius:6px;font-family:var(--font-mono);font-size:11px;color:#38bdf8;overflow-x:auto;">${data.prd}</pre>
+        <pre style="background:#030712;padding:10px;border-radius:6px;font-family:var(--font-mono);font-size:11px;color:#38bdf8;overflow-x:auto;">${escapeHtml(data.prd)}</pre>
       </div>
 
       <div class="plan-section-block">
@@ -1801,9 +1822,9 @@
         <div class="plan-tasks-list">
           ${data.taskBreakdown.map(t => `
             <div class="plan-task-item">
-              <span class="task-role-badge">${t.role}</span>
-              <span class="task-item-title">${t.title}</span>
-              <span style="font-size:10px;color:#94a3b8">${t.agent}</span>
+              <span class="task-role-badge">${escapeHtml(t.role)}</span>
+              <span class="task-item-title">${escapeHtml(t.title)}</span>
+              <span style="font-size:10px;color:#94a3b8">${escapeHtml(t.agent)}</span>
             </div>
           `).join('')}
         </div>
@@ -2972,20 +2993,16 @@
   }
 
   // --- TASK BOARD CONTROLLER -----------------------------------------------
-  function renderTaskBoard() {
-    const mockTasks = [
-      { id: 't1', title: 'Breakdown User Stories & Acceptance Criteria', role: 'BA', status: 'completed' },
-      { id: 't2', title: 'Design Responsive Glassmorphic Layout & Tokens', role: 'DESIGNER', status: 'completed' },
-      { id: 't3', title: 'Specify OpenAPI Schema & Architecture Contract', role: 'PM', status: 'completed' },
-      { id: 't4', title: 'Implement Express REST APIs & Authentication', role: 'BACKEND', status: 'completed' },
-      { id: 't5', title: 'Structure SQLite Tables & WAL Persistence', role: 'DATABASE', status: 'completed' },
-      { id: 't6', title: 'Synthesize Interactive Frontend Client State', role: 'FRONTEND', status: 'progress' },
-      { id: 't7', title: 'Static Code Analysis & Security Inspection', role: 'CODE_REVIEWER', status: 'review' },
-      { id: 't8', title: 'Execute Node.js Automated Test Suites', role: 'QA', status: 'qa' },
-      { id: 't9', title: 'Audit Secret Isolation & Boundary Jails', role: 'SECURITY', status: 'assigned' },
-      { id: 't10', title: 'Package Container Manifest & Release Gate', role: 'DEVOPS', status: 'backlog' }
-    ];
-
+  async function renderTaskBoard() {
+    const selected=state.activeProject?.id;
+    let tasks=[];
+    if(state.mode==='live' && selected){
+      try{const res=await fetch('/api/projects/'+encodeURIComponent(selected)+'/tasks');if(res.ok){const data=await res.json();tasks=data.tasks||[];}}catch{}
+      if(state.activeProject?.id!==selected)return;
+    }
+    const taskColumns={PENDING:'backlog',READY:'assigned',RUNNING:'progress',COMPLETED:'completed',FAILED:'qa',BLOCKED:'qa'};
+    tasks=tasks.map(t=>({...t,rawStatus:t.status,status:taskColumns[t.status]||'backlog'}));
+    state.tasks=tasks;
     const columns = {
       backlog: document.getElementById('col-backlog'),
       assigned: document.getElementById('col-assigned'),
@@ -2999,15 +3016,15 @@
 
     const counts = { backlog: 0, assigned: 0, progress: 0, review: 0, qa: 0, completed: 0 };
 
-    mockTasks.forEach(task => {
+    tasks.forEach(task => {
       counts[task.status]++;
       const card = document.createElement('div');
       card.className = 'kanban-task-card';
       card.innerHTML = `
         <div class="card-agent-row">
-          <span class="card-agent-badge">${task.role}</span>
+          <span class="card-agent-badge">${escapeHtml(task.role)}</span>
         </div>
-        <div class="card-title">${task.title}</div>
+        <div class="card-title">${escapeHtml(task.title)}</div><small>${escapeHtml(task.rawStatus)}</small>
       `;
       card.addEventListener('click', () => {
         const emp = EMPLOYEES.find(e => e.role === task.role);
@@ -3023,6 +3040,7 @@
       columns[task.status]?.appendChild(card);
     });
 
+    if(!tasks.length && columns.backlog){const msg=document.createElement("p");msg.className="card-title";msg.textContent=state.mode==="demo"?"Demo mode — no live task records":"No live tasks yet. Sign in and select or build a project.";columns.backlog.appendChild(msg);}
     Object.keys(counts).forEach(k => {
       const el = document.getElementById(`count-${k}`);
       if (el) el.textContent = counts[k];
@@ -3045,10 +3063,10 @@
         </div>
         <div class="roster-dept">${DEPARTMENTS[emp.dept]?.name || emp.dept}</div>
         <div class="roster-task-row">
-          <strong>Task:</strong> ${emp.task} (${emp.completion}%)
+          <strong>Task:</strong> ${escapeHtml(emp.task)} (${Number(emp.completion)||0}%)
         </div>
         <div class="skills-tag-cloud">
-          ${emp.skills.map(s => `<span class="skill-tag">${s}</span>`).join('')}
+          ${emp.skills.map(s => `<span class="skill-tag">${escapeHtml(s)}</span>`).join('')}
         </div>
       </div>
     `).join('');
@@ -3079,15 +3097,16 @@
 
       tbody.innerHTML = list.map(p => `
         <tr>
-          <td><code style="color:#38bdf8">${p.id}</code></td>
-          <td><strong>${p.name}</strong></td>
+          <td><code style="color:#38bdf8">${escapeHtml(p.id)}</code></td>
+          <td><strong>${escapeHtml(p.name)}</strong></td>
           <td>${(p.budget_tokens || 100000).toLocaleString()} tokens</td>
           <td><span class="badge badge-primary">ACTIVE JAIL</span></td>
           <td>
-            <button class="btn btn-outline btn-xs" onclick="window.switchActiveProject('${p.id}')">Select</button>
+            <button class="btn btn-outline btn-xs" data-project-select="${escapeHtml(p.id)}">Select</button>
           </td>
         </tr>
       `).join('');
+      tbody.querySelectorAll('[data-project-select]').forEach(btn=>btn.addEventListener('click',()=>window.switchActiveProject(btn.dataset.projectSelect)));
     } catch (_) {}
   }
 
@@ -3095,7 +3114,10 @@
     const p = state.projects.find(x => x.id === pId);
     if (p) {
       state.activeProject = p;
+      state.tasks=[];
+      resetEmployeeActivity();
       updateHeaderStats();
+      fetchStatus();
       showCanvasToast(`Switched active project to: ${p.name}`);
       switchView('office');
     }
@@ -3114,20 +3136,21 @@
     list.innerHTML = state.approvals.map(app => `
       <div class="approval-card pending">
         <div class="approval-badge-row">
-          <span class="badge badge-danger">${app.risk_level || 'CRITICAL'} RISK</span>
-          <span class="badge badge-warning">${app.status}</span>
+          <span class="badge badge-danger">${escapeHtml(app.risk_level || 'CRITICAL')} RISK</span>
+          <span class="badge badge-warning">${escapeHtml(app.status)}</span>
         </div>
-        <h3 class="approval-action-title">${app.action_type}</h3>
-        <p class="approval-reason-text">${app.reason || 'Explicit human operator authorization required.'}</p>
+        <h3 class="approval-action-title">${escapeHtml(app.action_type)}</h3>
+        <p class="approval-reason-text">${escapeHtml(app.reason || 'Explicit human operator authorization required.')}</p>
         <div class="approval-payload-box">
           <pre><code>${escapeHtml(JSON.stringify(typeof app.payload === 'string' ? JSON.parse(app.payload) : app.payload, null, 2))}</code></pre>
         </div>
         <div class="approval-actions-row">
-          <button class="btn btn-danger btn-sm" onclick="window.resolveApproval('${app.id}', 'REJECT')">Explicitly Reject</button>
-          <button class="btn btn-success btn-sm" onclick="window.resolveApproval('${app.id}', 'APPROVE')">Sign & Authorize Release</button>
+          <button class="btn btn-danger btn-sm" data-approval-id="${escapeHtml(app.id)}" data-decision="REJECT">Explicitly Reject</button>
+          <button class="btn btn-success btn-sm" data-approval-id="${escapeHtml(app.id)}" data-decision="APPROVE">Sign & Authorize Release</button>
         </div>
       </div>
     `).join('');
+    list.querySelectorAll('[data-approval-id]').forEach(btn=>btn.addEventListener('click',()=>window.resolveApproval(btn.dataset.approvalId,btn.dataset.decision)));
   }
 
   window.resolveApproval = async (approvalId, decision) => {
@@ -3485,7 +3508,8 @@
     if (!val) return;
     input.value = '';
 
-    showCanvasToast(`Command Dispatched: "${val}"`);
+    if(state.mode==='live'&&!/build|store|ecommerce|create/i.test(val)){showCanvasToast('Live agent commands are not connected. Use Build Project or switch to Demo Sim.');return;}
+    showCanvasToast(state.mode==='demo'? `Demo command: ${val}` : 'Opening real Idea Studio');
     sound.playClick();
 
     // Route command
@@ -3512,6 +3536,8 @@
 
   function setMode(mode) {
     state.mode = mode;
+    resetEmployeeActivity(mode==='demo');
+    if(mode==='live')fetchStatus();
     document.getElementById('btn-mode-live')?.classList.toggle('active', mode === 'live');
     document.getElementById('btn-mode-demo')?.classList.toggle('active', mode === 'demo');
 
@@ -3520,7 +3546,7 @@
       startDemoWorkflow();
     } else {
       clearTimeout(state.demoTimer);
-      showCanvasToast('⚡ LIVE MODE ACTIVATED: Connected to Real Backend');
+      showCanvasToast('Live mode selected — sign in to view real project activity.');
     }
     sound.playClick();
   }
@@ -3597,8 +3623,7 @@
 
   // --- UTILS --------------------------------------------------------------
   function escapeHtml(str) {
-    if (!str) return '';
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
 
   // Global ripple listener for Synapse buttons and interactive cards

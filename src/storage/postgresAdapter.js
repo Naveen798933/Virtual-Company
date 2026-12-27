@@ -315,6 +315,21 @@ export class PostgresStorageAdapter {
     return res.rows;
   }
 
+  async updateTask(id, updates, tenantId = null) {
+    const columns={status:'status',title:'title',description:'description',assignedAgent:'assigned_agent',stage:'stage',tokensUsed:'tokens_used'};
+    const values=[], fields=[];
+    for(const [key,value] of Object.entries(updates)){
+      if(!Object.hasOwn(columns,key))throw new Error('Unsupported task update field');
+      values.push(value);fields.push(columns[key]+' = $'+values.length);
+    }
+    if(!fields.length)return this.getTask(id,tenantId);
+    values.push(id);
+    let where='id = $'+values.length;
+    if(tenantId){values.push(tenantId);where+=' AND tenant_id = $'+values.length;}
+    const res=await this.query('UPDATE tasks SET '+fields.join(', ')+', updated_at=NOW() WHERE '+where+' RETURNING *',values);
+    return res.rows[0] || null;
+  }
+
   // ── APPROVALS ────────────────────────────────────────────────────────────
   async createApproval({ id, tenantId = 'tenant-default', projectId, taskId = null, actionType, payload = '', riskLevel = 'MEDIUM', reason = '', requestedBy }) {
     const approvalId = id || `appr-${crypto.randomUUID().slice(0, 8)}`;

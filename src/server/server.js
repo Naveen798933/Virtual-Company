@@ -873,7 +873,9 @@ export class VirtualHouseServer {
         if (this.authEnabled && !this.authMiddleware.requirePermission(req, res, Permissions.PROJECT_READ)) return;
         const listScope = this.authEnabled && req.user.role !== SystemRoles.PLATFORM_ADMIN ? req.user.tenantId : null;
         const projects = await this.storage.listProjects(listScope);
-        const activeProject = projects[0] || null;
+        const activeProject = query.projectId ? projects.find(p=>p.id===query.projectId) : projects[0] || null;
+        if (query.projectId && !activeProject) { res.writeHead(404,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Project not found'}));return; }
+        if (activeProject && this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req,res,activeProject.id,Permissions.PROJECT_READ))) return;
         let budgetSummary = null, pendingApprovals = [], auditLogs = [], files = [], dag = null, gitLog = [];
 
         if (activeProject) {
@@ -1702,6 +1704,22 @@ export class VirtualHouseServer {
         return;
       }
 
+      if (pathname.match(/^\/api\/projects\/([^/]+)\/tasks$/) && method === 'GET') {
+        const projectId = pathname.split('/')[3];
+        const project=await this.storage.getProject(projectId);
+        if(!project){res.writeHead(404,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Project not found'}));return;}
+        const tasks=await this.storage.listTasks(projectId,project.tenant_id);
+        const dag=this.orchestrator.getDAG(projectId).executionState;
+        const liveTasks=tasks.map(t=>{
+          const stage=dag[t.stage]?.status;
+          const status=['RUNNING','COMPLETED','FAILED'].includes(stage)?stage:t.status;
+          return {id:t.id,title:t.title,role:t.assigned_agent,status,stage:t.stage};
+        });
+        res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+        res.end(JSON.stringify({tasks:liveTasks}));
+        return;
+      }
+
       // ── DAG ───────────────────────────────────────────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/dag$/) && method === 'GET') {
         const projectId = pathname.split('/')[3];
@@ -1882,9 +1900,9 @@ export class VirtualHouseServer {
         this._broadcastSSE('APPROVAL_RESOLVED', resolved);
         if (resolved.action_type === GatedActions.PRODUCTION_DEPLOYMENT && resolved.status === 'APPROVED') {
           const projectId = resolved.project_id;
-          await this.storage.logAuditEvent(projectId, 'DEVOPS', 'PRODUCTION_RELEASE_COMPLETE',
+          await this.storage.logAuditEvent(projectId, 'DEVOPS', 'PRODUCTION_RELEASE_AUTHORIZED',
             `Production deployment authorized by ${resolved.resolved_by} (Approval: ${resolved.id})`, resolved.tenant_id || 'tenant-default');
-          this._broadcastSSE('DEPLOYMENT_COMPLETE', { status: 'DEPLOYED_TO_PRODUCTION', resolved });
+          this._broadcastSSE('DEPLOYMENT_AUTHORIZED', { projectId, tenantId: resolved.tenant_id, status: 'APPROVED_NOT_DEPLOYED', approvalId: resolved.id });
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(resolved));
@@ -2447,6 +2465,7 @@ export class VirtualHouseServer {
       'Content-Type': mimeTypes[finalExt] || 'text/plain'
     };
 
+    if (finalExt === '.html') headers['Cache-Control']='no-cache';
     if (['.js', '.css', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.woff', '.woff2', '.ico'].includes(finalExt)) {
       headers['Cache-Control'] = ['.js', '.css'].includes(finalExt) ? 'no-cache' : 'public, max-age=3600';
     }

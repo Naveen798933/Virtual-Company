@@ -1,0 +1,118 @@
+import { Sandbox } from '@vercel/sandbox';
+import path from 'node:path';
+import { copyWorkspace, runnerOptions, runnerErrorLabel } from '../sandbox/vercelRunner.js';
+
+const TOOL = '/vercel/sandbox/qa-toolchain';
+const APP = '/tmp/synapse-qa-app';
+const URL = 'http://127.0.0.1:3001/';
+const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'];
+export const browserRunnerSource = String.raw`
+import fs from 'node:fs/promises';
+import {chromium as playwright} from 'playwright-core';
+import chromium from '@sparticuz/chromium';
+const plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
+const origin='http://127.0.0.1:3001/';
+const failures=[], evidence=[];
+let browser, launched=false;
+try {
+  browser=await playwright.launch({executablePath:await chromium.executablePath(),args:chromium.args,headless:true});
+  launched=true;
+  for (const viewport of [{width:1280,height:800},{width:390,height:844}]) {
+    const context=await browser.newContext({viewport,serviceWorkers:'block'});
+    await context.route('**/*', async route=>{
+      const u=new URL(route.request().url());
+      if(u.origin!==new URL(origin).origin) return route.abort();
+      return route.continue();
+    });
+    const page=await context.newPage();
+    page.setDefaultTimeout(3500);
+    page.on('pageerror',e=>failures.push('Page error: '+e.message.slice(0,220)));
+    page.on('console',m=>{if(m.type()==='error')failures.push('Console error: '+m.text().slice(0,200));});
+    page.on('requestfailed',r=>{if(!r.url().endsWith('/favicon.ico'))failures.push('Failed request: '+r.url().slice(0,200));});
+    page.on('response',r=>{if(r.status()>=400&&['document','script','stylesheet','image','font'].includes(r.request().resourceType())&&!r.url().endsWith('/favicon.ico'))failures.push('Asset HTTP '+r.status()+': '+r.url().slice(0,200));});
+    const response=await page.goto(origin,{waitUntil:'load',timeout:12000});
+    if(!response?.ok())throw Error('Browser navigation failed');
+    await page.locator('body').waitFor({state:'visible'});
+    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+4);
+    if(overflow)failures.push('Page horizontal overflow at width '+viewport.width);
+    if(viewport.width===1280){
+      for(const test of plan){
+        try{
+          for(const step of test.steps){
+            const l=step.selector?page.locator(step.selector):null;
+            switch(step.action){
+              case 'fill':await l.fill(step.value);break;
+              case 'click':await l.click();break;
+              case 'check':await l.check();break;
+              case 'reload':await page.reload({waitUntil:'load'});break;
+              case 'assertVisible':await l.waitFor({state:'visible'});break;
+              case 'assertText':await page.waitForFunction(({selector,value})=>[...document.querySelectorAll(selector)].some(el=>el.getClientRects().length&&el.innerText.includes(value)),{selector:step.selector,value:step.value},{timeout:3500});break;
+              case 'assertCount':await page.waitForFunction(({selector,value})=>document.querySelectorAll(selector).length===value,{selector:step.selector,value:step.value},{timeout:3500});break;
+              case 'assertValue':await page.waitForFunction(({selector,value})=>document.querySelector(selector)?.value===value,{selector:step.selector,value:step.value},{timeout:3500});break;
+              case 'assertChecked':await page.waitForFunction(({selector,value})=>document.querySelector(selector)?.checked===value,{selector:step.selector,value:step.value},{timeout:3500});break;
+              default:throw Error('Unknown action');
+            }
+          }
+          evidence.push({requirementId:test.requirementId,name:test.name,passed:true,steps:test.steps.length});
+        }catch(e){evidence.push({requirementId:test.requirementId,name:test.name,passed:false,reason:String(e.message).slice(0,300)});failures.push('Browser case '+test.name+' failed: '+String(e.message).slice(0,220));}
+      }
+    }
+    await context.close();
+  }
+}catch(e){failures.push('Browser runtime: '+String(e.message).slice(0,250));}
+finally{if(browser)await browser.close().catch(()=>{});}
+const result={browserRuntimeVerified:launched,passed:failures.length===0&&evidence.length===plan.length&&evidence.every(x=>x.passed),evidence,failures:failures.slice(0,20)};
+console.log('SYNAPSE_BROWSER_RESULT '+JSON.stringify(result));
+process.exitCode=result.passed?0:1;
+`;
+
+const staticServer=String.raw`
+import http from 'node:http';import fs from 'node:fs/promises';import path from 'node:path';
+const root='/tmp/synapse-qa-app/public';
+http.createServer(async(req,res)=>{try{const url=new URL(req.url,'http://localhost');const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+'/'))throw Error();const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml'};const body=await fs.readFile(target);res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});res.end(body);}catch{if(!res.headersSent)res.writeHead(404);res.end('Not found');}}).listen(3001,'127.0.0.1');
+`;
+
+let activeBrowserGates=0;
+export async function runIsolatedBrowserGate({executor,projectId,plan,create=opts=>Sandbox.create(opts),env=process.env}) {
+  if (!plan?.length) return {passed:false,browserRuntimeVerified:false,evidence:[],failures:['No declarative browser tests supplied']};
+  if (activeBrowserGates>=1) return {passed:false,browserRuntimeVerified:false,evidence:[],failures:['Browser QA capacity reached; retry the build']};
+  activeBrowserGates++;
+  let sandbox,stage='create';
+  const fail=reason=>({passed:false,browserRuntimeVerified:false,evidence:[],failures:[reason]});
+  try{
+    // Install only pinned trusted browser tooling before any generated code enters the VM.
+    sandbox=await create({...runnerOptions(env,[],240_000),networkPolicy:{allow:['registry.npmjs.org']}});
+    stage='browser-toolchain';
+    const install=await sandbox.runCommand({cmd:'npm',args:['install','--prefix',TOOL,'--ignore-scripts','--no-audit','--no-fund','--save-exact','--registry=https://registry.npmjs.org',...BROWSER_PACKAGES],timeoutMs:100_000});
+    if(install.exitCode!==0)return fail('Browser toolchain installation failed');
+    stage='deny-egress';
+    await sandbox.update({networkPolicy:'deny-all'});
+    // No generated source, credentials or package scripts were present during network provisioning.
+    stage='upload';
+    const files=copyWorkspace(executor,projectId).filter(f=>/^workspace\/(?:public\/|src\/|package\.json$)/.test(f.path));
+    if(!files.some(f=>f.path==='workspace/public/index.html'))return fail('Generated public/index.html is missing');
+    const dirs=new Set(['workspace']);
+    for(const f of files){let p=path.posix.dirname(f.path);while(p!=='.'){dirs.add(p);p=path.posix.dirname(p);}}
+    for(const d of [...dirs].sort((a,b)=>a.split('/').length-b.split('/').length))await sandbox.mkDir(d);
+    await sandbox.writeFiles(files);
+    await sandbox.writeFiles([{path:'qa-toolchain/runner.mjs',content:Buffer.from(browserRunnerSource)},{path:'qa-toolchain/plan.json',content:Buffer.from(JSON.stringify(plan))},{path:'qa-toolchain/static.mjs',content:Buffer.from(staticServer)}]);
+    const dynamic=files.some(f=>f.path==='workspace/src/server.js');
+    stage='os-isolation';
+    const setup=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; test "$(id -u)" = 0; test "$(runuser -u nobody -- id -u)" != 0; chmod 700 '+TOOL+'; mv workspace '+APP+'; chown -R nobody '+APP+'; chmod -R u+rwX,go-rwx '+APP+'; runuser -u nobody -- test ! -r '+TOOL+'/runner.mjs'],sudo:true,timeoutMs:10000});
+    if(setup.exitCode!==0)return fail('Browser and application OS-user isolation failed');
+    stage='application-start';
+    if(dynamic) await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; cd '+APP+'; NODE="$(command -v node)"; exec runuser -u nobody -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME='+APP+' NODE_ENV=development HOST=127.0.0.1 PORT=3001 "$NODE" src/server.js'],sudo:true,detached:true});
+    else await sandbox.runCommand({cmd:'node',args:[TOOL+'/static.mjs'],sudo:true,detached:true});
+    stage='readiness';
+    const ready=await sandbox.runCommand({cmd:'node',args:['-e','(async()=>{for(let i=0;i<24;i++){try{if((await fetch("'+URL+'",{signal:AbortSignal.timeout(500)})).ok)return;}catch{}await new Promise(r=>setTimeout(r,400));}process.exitCode=1;})()'],timeoutMs:15000});
+    if(ready.exitCode!==0)return fail('Generated application did not start');
+    stage='browser-execution';
+    const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs'],timeoutMs:70_000});
+    const stdout=String(await result.stdout());
+    const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
+    if(!marker)return fail('Browser process did not produce verification evidence');
+    const report=JSON.parse(marker.slice('SYNAPSE_BROWSER_RESULT '.length));
+    return {...report,passed:result.exitCode===0&&report.passed===true};
+  }catch(err){return fail('Isolated browser unavailable at '+runnerErrorLabel(err,stage));}
+  finally{if(sandbox)await sandbox.stop().catch(()=>{});activeBrowserGates--;}
+}

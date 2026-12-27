@@ -108,6 +108,9 @@ export class CoverageTracker {
   verifyAgainstWorkspace(sandbox, projectId, testResult = {}) {
     const allFiles = sandbox.listFiles(projectId);
     const testsPassed = Boolean(testResult.passed ?? (testResult.exitCode === 0));
+    const strict = testResult.strictEvidence === true;
+    const browserEvidence = testResult.browserReport?.passed === true && testResult.browserReport?.browserRuntimeVerified === true
+      ? testResult.browserReport.evidence || [] : [];
 
     for (const [id, req] of this.requirements.entries()) {
       const fileExists = allFiles.includes(req.targetFile);
@@ -137,9 +140,9 @@ export class CoverageTracker {
 
       // For testing requirements, check if automated tests passed
       if (req.category === 'TESTING') {
-        if (testsPassed) {
+        if (strict ? testResult.nodeTestsPassed === true && testResult.browserReport?.passed === true : testsPassed) {
           req.status = RequirementStatus.VERIFIED;
-          req.evidence = 'Automated sandboxed test runner passed with exit code 0';
+          req.evidence = strict ? 'Sandbox node:test and required isolated browser suite passed' : 'Automated sandboxed test runner passed with exit code 0';
         } else {
           req.status = RequirementStatus.FAILED;
           req.evidence = `Automated test suite failed execution in sandbox: ${errorSnippet}`;
@@ -154,7 +157,19 @@ export class CoverageTracker {
         continue;
       }
 
-      // If tests passed and file has implementation, mark verified
+      // A successful aggregate suite does not prove every requirement.
+      if (strict && testsPassed) {
+        const direct = browserEvidence.filter(x=>x.requirementId===id&&x.passed===true);
+        if (direct.length) {
+          req.status=RequirementStatus.VERIFIED;
+          req.evidence='Mapped browser interaction passed: '+direct.map(x=>x.name).join('; ');
+        } else {
+          req.status=RequirementStatus.IMPLEMENTED;
+          req.evidence='Implementation present; no requirement-specific runtime evidence. Aggregate QA passed.';
+        }
+        continue;
+      }
+      // Backward-compatible development-only reporting.
       if (testsPassed) {
         req.status = RequirementStatus.VERIFIED;
         req.evidence = `Implemented in "${req.targetFile}" and verified via sandboxed automated test pass`;

@@ -1,3 +1,5 @@
+import { runIsolatedBrowserGate } from '../qa/isolatedBrowserGate.js';
+import { sourceDigest, parseApprovalPayload } from '../qa/sourceDigest.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -68,6 +70,8 @@ export class Orchestrator {
     this.memoryService = options.memoryService || new MemoryService({ storage: this.storage });
     this.browserQARunner = options.browserQARunner || new BrowserTestRunner({ storage: this.storage });
     this.synthesizer = new SoftwareSynthesizer();
+    this.isolatedBrowserGate = options.isolatedBrowserGate || runIsolatedBrowserGate;
+    this.requireBrowserGate = options.requireBrowserGate ?? (process.env.NODE_ENV === 'production');
     this.pipelineControls = {}; // projectId -> { paused: boolean, cancelled: boolean }
     this.dags = {};   // projectId -> PipelineDAG
     this.gits = {};   // projectId -> GitManager
@@ -353,11 +357,13 @@ export class Orchestrator {
     return { passed: false, attempts: attempt };
   }
 
-  async _requestDeploymentApproval(projectId, project, git) {
+  async _requestDeploymentApproval(projectId, project, git, verification = null) {
+    if (this.requireBrowserGate && !(verification?.browserRuntimeVerified===true && verification?.passed===true)) throw new Error('Production approval blocked until required browser verification passes');
+    const verifiedDigest=verification?.passed?sourceDigest(this.sandbox,projectId):null;
     const tenantId = project.tenant_id || 'tenant-default';
     const existingApprovals = await this.storage.listApprovals(projectId, 'PENDING', tenantId);
     const existing = (existingApprovals || [])
-      .find(a => a.action_type === GatedActions.PRODUCTION_DEPLOYMENT);
+      .find(a => a.action_type === GatedActions.PRODUCTION_DEPLOYMENT && (!this.requireBrowserGate || parseApprovalPayload(a.payload).verifiedDigest===verifiedDigest));
     if (existing) return existing;
 
     const commitLog = git.getLog(5);
@@ -372,12 +378,12 @@ export class Orchestrator {
         version: `v${Date.now().toString().slice(-6)}`,
         commit: latestCommit?.hash || 'no-commit',
         filesChanged: latestCommit?.files?.join(', ') || 'N/A',
-        qaVerification: 'PASS',
-        securityRating: 'A',
-        estimatedTraffic: '10,000 req/min'
+        qaVerification: verification?.passed ? 'NODE_AND_BROWSER_PASSED' : 'BROWSER_NOT_VERIFIED',
+        verifiedDigest,
+        securityRating: 'NOT_CERTIFIED'
       },
       riskLevel: 'CRITICAL',
-      reason: `All automated QA checks passed. Git history verified. Production deployment for "${project.name}" requires explicit human operator authorization.`,
+      reason: `Explicit operator authorization for "${project.name}" requires explicit human operator authorization.`,
       requestedBy: AgentRoles.DEVOPS
     });
   }
@@ -880,14 +886,22 @@ export class Orchestrator {
         timeoutMs: 15000
       });
 
-      let finalTestPassed = testRun.exitCode === 0;
+      let browserPlan = synthesized.browserPlan;
+      const runBrowser = async () => {
+        if (!this.requireBrowserGate || testRun.exitCode !== 0) return null;
+        await this._checkControl(projectId);
+        return this.isolatedBrowserGate({executor:this.sandbox,projectId,plan:browserPlan});
+      };
+      let browserReport = await runBrowser();
+      const allGatesPassed = () => testRun.exitCode === 0 && (!this.requireBrowserGate || (browserReport?.browserRuntimeVerified === true && browserReport?.passed === true));
+      let finalTestPassed = allGatesPassed();
       let correctionAttempts = 0;
       const MAX_CORRECTION_ATTEMPTS = 2;
 
       // Bounded self-healing loop if tests fail
-      while (!finalTestPassed && correctionAttempts < MAX_CORRECTION_ATTEMPTS) {
+      while (!finalTestPassed && correctionAttempts < MAX_CORRECTION_ATTEMPTS && (testRun.exitCode !== 0 || browserReport?.browserRuntimeVerified === true)) {
         correctionAttempts++;
-        const errorSnippet = (testRun.stderr || testRun.stdout || 'Unknown assertion failure').trim();
+        const errorSnippet = (testRun.exitCode !== 0 ? (testRun.stderr || testRun.stdout || 'Unknown assertion failure') : (browserReport?.failures || ['Browser verification failed']).join('\n')).trim();
         this.eventBus.publish(BusEvents.SELF_HEAL_TRIGGERED, {
           projectId,
           stageId: 'STAGE_QA',
@@ -906,20 +920,22 @@ export class Orchestrator {
           this.sandbox.writeFileSafely(projectId, f.path, f.content);
         }
 
-        // Re-execute sandboxed test suite
+        browserPlan = healed.browserPlan;
+        // Re-execute sandboxed test suite and browser gates
         testRun = await this.sandbox.executeCommand(projectId, 'node --test', { agentRole: 'QA', timeoutMs: 15000 });
-        finalTestPassed = testRun.exitCode === 0;
+        browserReport = await runBrowser();
+        finalTestPassed = allGatesPassed();
       }
 
       if (finalTestPassed) {
         this.eventBus.publish(BusEvents.TEST_PASSED, {
           projectId,
           stageId: 'STAGE_QA',
-          message: `All automated tests passed successfully in sandbox! Exit: 0 (after ${correctionAttempts} correction attempts)`,
+          message: `Required automated verification gates passed! Node exit: 0 (after ${correctionAttempts} correction attempts)`,
           stdout: testRun.stdout || 'Tests verified successfully.'
         });
       } else {
-        const failureDetails = (testRun.stderr || testRun.stdout || 'Non-zero exit code').trim();
+        const failureDetails = (testRun.exitCode !== 0 ? (testRun.stderr || testRun.stdout || 'Non-zero exit code') : (browserReport?.failures || ['Browser gate not verified']).join('\n')).trim();
         this.eventBus.publish(BusEvents.TEST_FAILED, {
           projectId,
           stageId: 'STAGE_QA',
@@ -932,14 +948,14 @@ export class Orchestrator {
       await this.budgetManager.recordUsage(projectId, {
         agentRole: 'QA', tokens: qaTokens, purpose: 'Sandboxed node:test execution & self-healing'
       });
-      dag.markCompleted('STAGE_QA', {
-        tokensUsed: qaTokens,
-        output: { testPassed: finalTestPassed, correctionAttempts, exitCode: testRun.exitCode }
-      });
+      if (finalTestPassed) dag.markCompleted('STAGE_QA', {tokensUsed:qaTokens,output:{testPassed:true,correctionAttempts,exitCode:testRun.exitCode,browserReport}});
+      else dag.markFailed('STAGE_QA', new Error('Required QA verification failed'));
 
       diagnosticRecord.testExitCode = testRun.exitCode;
+      diagnosticRecord.sourceDigest = sourceDigest(this.sandbox,projectId);
+      diagnosticRecord.browserVerification = browserReport || {browserRuntimeVerified:false,passed:false,failures:[this.requireBrowserGate?'Node tests failed before browser execution':'Browser gate not required in development']};
       diagnosticRecord.pipelineStages['STAGE_QA'] = {
-        status: 'COMPLETED',
+        status: finalTestPassed ? 'COMPLETED' : 'FAILED',
         tokensUsed: 800 + (correctionAttempts * 400),
         testPassed: finalTestPassed,
         correctionAttempts,
@@ -949,6 +965,9 @@ export class Orchestrator {
       // Verify all requirements against workspace files and test results
       tracker.verifyAgainstWorkspace(this.sandbox, projectId, {
         passed: finalTestPassed,
+        nodeTestsPassed: testRun.exitCode === 0,
+        strictEvidence: this.requireBrowserGate,
+        browserReport,
         exitCode: testRun.exitCode,
         stderr: testRun.stderr,
         stdout: testRun.stdout
@@ -1016,7 +1035,7 @@ export class Orchestrator {
       };
 
       // Announce preview is ready
-      this.eventBus.publish('preview.ready', {
+      this.eventBus.publish(finalTestPassed ? 'preview.ready' : 'preview.inspectable', {
         projectId,
         tenantId,
         previewUrl: `/api/projects/${projectId}/preview`,
@@ -1034,7 +1053,7 @@ export class Orchestrator {
       const projectFinalStatus = finalTestPassed ? 'READY_FOR_DEPLOYMENT' : 'TESTS_FAILED';
 
       if (finalTestPassed && artifactVerification.verified) {
-        approval = await this._requestDeploymentApproval(projectId, project, git);
+        approval = await this._requestDeploymentApproval(projectId, project, git, browserReport);
         dag.markCompleted('STAGE_DEPLOY_REQUEST', {
           tokensUsed: 400,
           output: { approval, previewUrl: `/api/projects/${projectId}/preview`, artifactVerification: diagnosticRecord.artifactVerification }
@@ -1048,18 +1067,20 @@ export class Orchestrator {
           message: `Production deployment awaiting explicit human operator sign-off.`
         });
       } else {
-        dag.markCompleted('STAGE_DEPLOY_REQUEST', {
-          tokensUsed: 200,
-          output: { previewUrl: `/api/projects/${projectId}/preview`, reason: 'Blocked by failed tests' }
-        });
+        dag.markFailed('STAGE_DEPLOY_REQUEST', new Error('Blocked by required QA gates'));
       }
 
       diagnosticRecord.pipelineStages['STAGE_DEPLOY_REQUEST'] = {
-        status: 'COMPLETED',
+        status: finalTestPassed ? 'COMPLETED' : 'FAILED',
         approvalRequired: Boolean(approval),
         previewUrl: `/api/projects/${projectId}/preview`
       };
 
+      for (const task of tasks) {
+        const stageState=dag.executionState[task.stage]?.status;
+        const status=stageState==='COMPLETED'?'COMPLETED':stageState==='FAILED'?'FAILED':'PENDING';
+        await this.storage.updateTask(task.id,{status},tenantId);
+      }
       await this.storage.updateProject(projectId, { status: projectFinalStatus }, tenantId);
 
       this.eventBus.publish('PIPELINE_COMPLETE', {

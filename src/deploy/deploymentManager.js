@@ -1,3 +1,4 @@
+import { sourceDigest, parseApprovalPayload } from '../qa/sourceDigest.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -127,7 +128,7 @@ export class DeploymentManager {
     metadata = {}
   }) {
     // 1. Verify project existence and tenant ownership
-    const project = this.storage.getProject(projectId);
+    const project = await this.storage.getProject(projectId);
     if (!project) {
       throw new Error(`Project "${projectId}" not found`);
     }
@@ -139,6 +140,11 @@ export class DeploymentManager {
     await this.checkTenantQuota(tenantId);
 
     const provider = this.getProvider(providerName);
+    if(process.env.NODE_ENV==='production'){
+      if(provider.getName()==='mock')throw new Error('Simulated deployment is disabled in production');
+      if(project.status!=='READY_FOR_DEPLOYMENT')throw new Error('Deployment blocked: project has not passed required QA gates');
+      if(this.sandbox.listFiles(projectId).includes('src/server.js'))throw new Error('Server-backed cloud deployment is not yet configured; use isolated preview or export');
+    }
 
     // 3. Verify provider credentials
     const credStatus = provider.validateCredentials();
@@ -155,8 +161,9 @@ export class DeploymentManager {
     if (isProduction) {
       if (!approvalId) {
         // Create pending approval request in ApprovalManager
-        const approval = this.approvalManager.requestApproval({
+        const approval = await this.approvalManager.requestApproval({
           projectId,
+          tenantId,
           actionType: GatedActions.PRODUCTION_DEPLOYMENT,
           riskLevel: 'HIGH',
           reason: `Production cloud deployment for "${project.name}" on ${provider.getName()} requires explicit operator authorization.`,
@@ -170,7 +177,7 @@ export class DeploymentManager {
         });
 
         // Record initial pending deployment in database
-        const depRecord = this.storage.createDeployment({
+        const depRecord = await this.storage.createDeployment({
           tenant_id: tenantId,
           project_id: projectId,
           provider: provider.getName(),
@@ -189,17 +196,18 @@ export class DeploymentManager {
       }
 
       // Verify provided approval is approved
-      const approval = this.approvalManager.getApproval(approvalId);
-      if (approval.status !== 'APPROVED') {
+      const approval = await this.approvalManager.getApproval(approvalId,tenantId);
+      if (!approval || approval.project_id!==projectId || approval.action_type!==GatedActions.PRODUCTION_DEPLOYMENT || approval.status !== 'APPROVED') {
         throw new ApprovalRejectedError(
-          `Cannot proceed with production deployment: approval "${approvalId}" is in status "${approval.status}".`,
-          { approvalId, status: approval.status }
+          `Cannot proceed with production deployment: approval "${approvalId}" is in status "${approval?.status || 'INVALID'}".`,
+          { approvalId, status: approval?.status || 'INVALID' }
         );
       }
+      if(process.env.NODE_ENV==='production'){const evidence=parseApprovalPayload(approval.payload);if(evidence.qaVerification!=='NODE_AND_BROWSER_PASSED'||evidence.verifiedDigest!==sourceDigest(this.sandbox,projectId))throw new Error('Approval is not bound to the current verified source; run a new verified build');}
     }
 
     // 5. Create active deployment record in DB
-    const deploymentRecord = this.storage.createDeployment({
+    const deploymentRecord = await this.storage.createDeployment({
       tenant_id: tenantId,
       project_id: projectId,
       provider: provider.getName(),
@@ -231,7 +239,7 @@ export class DeploymentManager {
       SecretManager.assertFrontendSafety(projectDir, serverSecrets);
 
       // 7. Sandbox Build & Compilation via Provider
-      this.storage.updateDeploymentStatus(deploymentRecord.id, {
+      await this.storage.updateDeploymentStatus(deploymentRecord.id, {
         status: 'BUILDING',
         build_logs: `[Build] Building project "${projectId}" inside secure sandbox...\n`
       }, tenantId);
@@ -242,7 +250,7 @@ export class DeploymentManager {
       }
 
       // 8. Dispatch Deployment to Provider
-      this.storage.updateDeploymentStatus(deploymentRecord.id, {
+      await this.storage.updateDeploymentStatus(deploymentRecord.id, {
         status: 'DEPLOYING',
         build_logs: (buildResult.buildLogs || '') + `\n[Deploy] Uploading artifacts to ${provider.getName()}...`
       }, tenantId);
@@ -264,7 +272,7 @@ export class DeploymentManager {
       }
 
       // 10. Update deployment record as successfully DEPLOYED
-      const updated = this.storage.updateDeploymentStatus(deploymentRecord.id, {
+      const updated = await this.storage.updateDeploymentStatus(deploymentRecord.id, {
         status: 'DEPLOYED',
         target_url: deployResult.url,
         commit_sha: deployResult.commitSha || commitSha,
@@ -281,7 +289,7 @@ export class DeploymentManager {
       return updated;
     } catch (err) {
       // Record failure in DB
-      this.storage.updateDeploymentStatus(deploymentRecord.id, {
+      await this.storage.updateDeploymentStatus(deploymentRecord.id, {
         status: 'FAILED',
         error_message: err.message,
         build_logs: `[Error] Deployment failed: ${err.message}`
@@ -303,7 +311,7 @@ export class DeploymentManager {
   async _verifyHealthCheck(url, timeoutMs = 5000) {
     if (!url) return false;
     // For mock URLs or simulated domains
-    if (url.includes('pulse-deploy.net') || url.includes('.mock')) {
+    if (process.env.NODE_ENV!=='production' && (url.includes('pulse-deploy.net') || url.includes('.mock'))) {
       return true;
     }
     try {
