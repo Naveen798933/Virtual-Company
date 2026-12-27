@@ -19,7 +19,7 @@ export class GeminiAdapter extends BaseModelAdapter {
     return Number(cost.toFixed(6));
   }
 
-  async generate({ role = null, systemPrompt, userMessage, temperature = 0.7, timeoutMs = 15000, maxOutputTokens = 8192, model = null, responseMimeType = null }) {
+  async generate({ role = null, systemPrompt, userMessage, temperature = 0.7, timeoutMs = 15000, maxOutputTokens = 8192, model = null, responseMimeType = null, responseJsonSchema = null }) {
     const startTime = Date.now();
     const modelToUse = model || this.defaultModel;
 
@@ -38,7 +38,8 @@ export class GeminiAdapter extends BaseModelAdapter {
       generationConfig: {
         temperature,
         maxOutputTokens,
-        ...(responseMimeType ? { responseMimeType } : {})
+        ...(responseMimeType ? { responseMimeType } : {}),
+        ...(responseJsonSchema ? { responseJsonSchema } : {})
       }
     };
 
@@ -66,7 +67,7 @@ export class GeminiAdapter extends BaseModelAdapter {
     const candidate = data.candidates?.[0];
     if (responseMimeType && candidate?.finishReason && candidate.finishReason !== 'STOP') throw new Error('Incomplete structured model response: ' + candidate.finishReason);
     const parts = (candidate?.content?.parts || []).filter(part => !part.thought);
-    const text = parts.map(p => p.text || '').filter(Boolean).join('\n');
+    const text = parts.map(p => p.text || '').filter(Boolean).join(responseMimeType ? '' : '\n');
     const usage = data.usageMetadata || {};
 
     const durationMs = Date.now() - startTime;

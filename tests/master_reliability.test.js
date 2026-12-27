@@ -17,3 +17,38 @@ test('verified source digest changes when generated application source changes',
  const first=sourceDigest(sandbox,'p');data['reports/coverage.json']='new';assert.equal(sourceDigest(sandbox,'p'),first);
  data['public/app.js']='console.log(2)';assert.notEqual(sourceDigest(sandbox,'p'),first);
 });
+
+import {generatedProjectSchema,parseGeneratedProject} from '../src/qa/generationSchema.js';
+import {GeminiAdapter} from '../src/llm/adapters/geminiAdapter.js';
+import {GeminiClient} from '../src/llm/geminiClient.js';
+import {SoftwareSynthesizer} from '../src/core/softwareSynthesizer.js';
+test('structured project schema limits browser actions to locked requirements and rejects invalid JSON',()=>{
+ const schema=generatedProjectSchema(['REQ-001']);
+ assert.deepEqual(schema.properties.browserTests.items.properties.requirementId.enum,['REQ-001']);
+ assert.ok(schema.required.includes('browserTests'));
+ const code='export const pattern = /\\d+/;\nconst object = {"text":"sample"};';
+ assert.equal(parseGeneratedProject(JSON.stringify({apiJs:code})).apiJs,code);
+ assert.throws(()=>parseGeneratedProject('{"apiJs":"x",}'),SyntaxError);
+ assert.throws(()=>parseGeneratedProject('{"apiJs":"truncated'),SyntaxError);
+ assert.throws(()=>parseGeneratedProject('{"apiJs":42}'),/Invalid generated field/);
+});
+test('both Gemini clients forward the schema and preserve multipart code bytes',async(t)=>{
+ const schema=generatedProjectSchema(['REQ-001']);const value=JSON.stringify({apiJs:'const x = /\\d+/;'});
+ const split=value.indexOf('const')+3;
+ t.mock.method(globalThis,'fetch',async(_url,opts)=>{
+  const config=JSON.parse(opts.body).generationConfig;
+  assert.deepEqual(config.responseJsonSchema,schema);assert.equal(config.responseMimeType,'application/json');
+  return new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:'ignore',thought:true},{text:value.slice(0,split)},{text:value.slice(split)}]}}]}),{status:200});
+ });
+ const opts={systemPrompt:'test',userMessage:'test',responseMimeType:'application/json',responseJsonSchema:schema};
+ for(const client of [new GeminiClient({apiKey:'fake',simulationMode:false}),new GeminiAdapter({apiKey:'fake'})]){
+  const res=await client.generate(opts);assert.equal(res.text,value);assert.equal(parseGeneratedProject(res.text).apiJs,'const x = /\\d+/;');
+ }
+});
+test('synthesis retries malformed structured response without claiming success',async()=>{
+ const lock={scopeMode:'EXACT_PROMPT',explicitRequirements:[{id:'REQ-001',text:'Add note',category:'UI'}]};
+ const payload={apiJs:'export const add=x=>x;',serverJs:'',appJs:'export const add=x=>x;',indexHtml:'<script type="module" src="app.js"></script>',styleCss:'body{color:black}',testJs:'import {test} from "node:test"; test("add",()=>{});',browserTests:plan};
+ let calls=0;const llm={simulationMode:false,generate:async args=>{assert.ok(args.responseJsonSchema);calls++;return {text:calls===1?'{"apiJs":"broken",}':JSON.stringify(payload),provider:'gemini'};}};
+ const result=await new SoftwareSynthesizer().synthesizeProject('Notes','Create a notes app','Web App',lock,llm);
+ assert.equal(calls,2);assert.equal(result.generationAttempts,2);assert.deepEqual(result.browserPlan,plan);
+});

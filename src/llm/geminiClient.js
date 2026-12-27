@@ -55,7 +55,7 @@ export class GeminiClient {
    * Send a prompt to Gemini and return the text response.
    * Returns estimated token usage for budget metering.
    */
-  async generate({ role = null, systemPrompt, userMessage, temperature = 0.7, timeoutMs = 15000, maxOutputTokens = 8192, responseMimeType = null }) {
+  async generate({ role = null, systemPrompt, userMessage, temperature = 0.7, timeoutMs = 15000, maxOutputTokens = 8192, responseMimeType = null, responseJsonSchema = null }) {
     const startTime = Date.now();
     if (this.simulationMode) {
       const sim = this._simulate(systemPrompt, userMessage, role);
@@ -81,7 +81,8 @@ export class GeminiClient {
         generationConfig: {
           temperature,
           maxOutputTokens,
-          ...(responseMimeType ? { responseMimeType } : {})
+          ...(responseMimeType ? { responseMimeType } : {}),
+          ...(responseJsonSchema ? { responseJsonSchema } : {})
         }
       };
 
@@ -139,7 +140,7 @@ export class GeminiClient {
         const candidate = data.candidates?.[0];
         if (responseMimeType && candidate?.finishReason && candidate.finishReason !== 'STOP') throw new Error('Incomplete structured model response: ' + candidate.finishReason);
         const parts = (candidate?.content?.parts || []).filter(part => !part.thought);
-        const text = parts.map(p => p.text || '').filter(Boolean).join('\n');
+        const text = parts.map(p => p.text || '').filter(Boolean).join(responseMimeType ? '' : '\n');
         const usage = data.usageMetadata || {};
 
         const durationMs = Date.now() - startTime;
