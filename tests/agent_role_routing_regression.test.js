@@ -24,3 +24,18 @@ test('repair alternates model without expanding permissions',async()=>{
  const frontend=createFrontend(),next=record();
  await frontend.execute(input,next);assert.equal(next.calls[0].preferredCloudflareModel,gemma);
 });
+
+test('department gives repair agent immutable QA context without granting test ownership',async()=>{
+ const {DevelopmentDepartment}=await import('../src/departments/development/department.js');
+ const seen=[];
+ const gateway={async generate(p){seen.push(p);return {text:JSON.stringify({files:[{path:'public/index.html',content:'<html><body><p>Notes</p></body></html>'},{path:'package.json',content:'{"type":"module"}'}]}),tokensUsed:5,provider:'fixture',modelUsed:gemma};}};
+ const dept=new DevelopmentDepartment({gateway});
+ const run=dept.createRun({projectId:'fixture',tasks:[{agent:'frontend',title:'Notes'}],constraints:{backend:'none',database:'none'}});
+ assert.equal((await dept.execute(run)).status,'COMPLETED');
+ const context={files:[{path:'tests/api.test.js',content:'test actual logic'}],browserTests:[]};
+ assert.equal((await dept.change(run,{agent:'frontend',instruction:'Fix app',errorLog:'ASSERTION_FAILED',readOnlyQa:context})).status,'COMPLETED');
+ assert.deepEqual(JSON.parse(seen[1].userMessage).task.readOnlyQa,context);
+ assert.match(seen[1].systemPrompt,/never edit tests/);
+ assert.equal(createFrontend().owns('tests/api.test.js'),false);
+ assert.ok(!Object.hasOwn(dept.artifacts(run),'tests/api.test.js'));
+});
