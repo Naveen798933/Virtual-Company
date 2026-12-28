@@ -9,9 +9,7 @@ const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'
 export const browserRunnerSource = String.raw`
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {chromium as playwright} from 'playwright-core';
-import chromium from '@sparticuz/chromium';
-const plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
+let plan=[],runtimeStage='BROWSER_IMPORT';
 const origin='http://127.0.0.1:3001/';
 const staticMode=process.argv[2]==='static';
 const root='/vercel/sandbox/workspace/public';
@@ -19,8 +17,15 @@ const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.
 const failures=[], evidence=[];
 let browser, launched=false;
 try {
-  browser=await playwright.launch({executablePath:await chromium.executablePath(),args:chromium.args,headless:true});
-  launched=true;
+  const {chromium:playwright}=await import('playwright-core');
+  const {default:chromium}=await import('@sparticuz/chromium');
+  runtimeStage='BROWSER_PLAN';
+  plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
+  runtimeStage='BROWSER_BINARY';
+  const executablePath=await chromium.executablePath();
+  runtimeStage='BROWSER_LAUNCH';
+  browser=await playwright.launch({executablePath,args:chromium.args,headless:true});
+  launched=true;runtimeStage='BROWSER_ASSERTIONS';
   for (const viewport of [{width:1280,height:800},{width:390,height:844}]) {
     const context=await browser.newContext({viewport,serviceWorkers:'block'});
     await context.route('**/*', async route=>{
@@ -76,7 +81,7 @@ try {
   }
 }catch(e){failures.push('Browser runtime: '+String(e.message).slice(0,250));}
 finally{if(browser)await browser.close().catch(()=>{});}
-const result={browserRuntimeVerified:launched,deliveryMode:staticMode?'ISOLATED_STATIC_ASSETS':'ISOLATED_LOOPBACK_HTTP',passed:failures.length===0&&evidence.length===plan.length&&evidence.every(x=>x.passed),evidence,failures:failures.slice(0,20)};
+const result={browserRuntimeVerified:launched,runtimeStage,deliveryMode:staticMode?'ISOLATED_STATIC_ASSETS':'ISOLATED_LOOPBACK_HTTP',passed:failures.length===0&&evidence.length===plan.length&&evidence.every(x=>x.passed),evidence,failures:failures.slice(0,20)};
 console.log('SYNAPSE_BROWSER_RESULT '+JSON.stringify(result));
 process.exitCode=result.passed?0:1;
 `;
@@ -123,10 +128,31 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs',dynamic?'dynamic':'static'],timeoutMs:70_000});
     const stdout=String(await result.stdout());
     const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
-    if(!marker)return fail('Browser process did not produce verification evidence');
+    if(!marker){
+      const stderr=String(await result.stderr());
+      if(/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find package/i.test(stderr))stage='browser-import';
+      else if(/SyntaxError/i.test(stderr))stage='browser-script-syntax';
+      else if(/EACCES|Permission denied/i.test(stderr))stage='browser-permission';
+      else if(/ENOENT|No such file/i.test(stderr))stage='browser-file-missing';
+      else if(/SIGKILL|Killed/i.test(stderr))stage='browser-killed';
+      return fail('Browser process did not produce verification evidence');
+    }
     const report=JSON.parse(marker.slice('SYNAPSE_BROWSER_RESULT '.length));
     const passed=result.exitCode===0&&report.passed===true;
-    return {...report,passed,failureCode:passed?null:report.browserRuntimeVerified===true?'BROWSER_ASSERTIONS':'BROWSER_LAUNCH'};
+    return {...report,passed,failureCode:passed?null:report.browserRuntimeVerified===true?'BROWSER_ASSERTIONS':['BROWSER_IMPORT','BROWSER_PLAN','BROWSER_BINARY','BROWSER_LAUNCH'].includes(report.runtimeStage)?report.runtimeStage:'BROWSER_LAUNCH'};
   }catch(err){return fail('Isolated browser unavailable at '+runnerErrorLabel(err,stage));}
   finally{if(sandbox)await sandbox.stop().catch(()=>{});activeBrowserGates--;}
+}
+
+// Fixed, non-AI fixture: checks infrastructure only, never app release evidence.
+export async function runBrowserInfrastructureSmoke(options={}) {
+  const assets={
+    'public/index.html':'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Browser check</title></head><body><label for="name">Name</label><input id="name"><button id="go">Add</button><p id="result"></p><script type="module" src="./app.js"></script></body></html>',
+    'public/app.js':"import {clean} from './logic.js';document.querySelector('#go').onclick=()=>{document.querySelector('#result').textContent=clean(document.querySelector('#name').value);};",
+    'public/logic.js':'export const clean=value=>value.trim();'
+  };
+  const executor={listFiles:()=>Object.keys(assets),readFileSafely:(_,name)=>{if(!Object.hasOwn(assets,name))throw Error('Unknown smoke asset');return assets[name];}};
+  const plan=[{requirementId:'INFRASTRUCTURE_ONLY',name:'Load module and verify input interaction',steps:[{action:'fill',selector:'#name',value:' Browser smoke '},{action:'click',selector:'#go'},{action:'assertText',selector:'#result',value:'Browser smoke'}]}];
+  const result=await runIsolatedBrowserGate({executor,projectId:'browser-infrastructure-smoke',plan,...options});
+  return {passed:result.passed===true,browserRuntimeVerified:result.browserRuntimeVerified===true,cases:result.evidence?.length||0,failureCode:result.failureCode||null,scope:'INFRASTRUCTURE_ONLY'};
 }
