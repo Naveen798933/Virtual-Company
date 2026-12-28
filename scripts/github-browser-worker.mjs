@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 const payload=JSON.parse(await readFile('/input/payload.json','utf8'));
-const result={browserRuntimeVerified:false,passed:false,cases:[]};
+const result={browserRuntimeVerified:false,passed:false,cases:[],diagnostics:[]};
 const dynamic=payload.mode==='dynamic';
 const origin=dynamic?'http://127.0.0.1:3001':'http://synapse.invalid';
 const assets=new Map((payload.assets||[]).map(a=>[a.path,Buffer.from(a.content,'base64')]));
@@ -18,6 +18,7 @@ try {
     if(!ready){result.failureCode='APPLICATION_START';throw Error('Application did not start');}
   }
   let clean=true;
+  const issue=code=>{clean=false;if(!result.diagnostics.includes(code))result.diagnostics.push(code);};
   for(const width of [1280,390]){
     const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',acceptDownloads:false});
     await context.route('**/*',async route=>{
@@ -32,12 +33,13 @@ try {
     });
     const page=await context.newPage();
     page.setDefaultTimeout(3000);
-    page.on('pageerror',()=>{clean=false});
-    page.on('console',m=>{if(m.type()==='error'&&!m.location().url?.endsWith('/favicon.ico'))clean=false});
-    page.on('requestfailed',r=>{if(!r.url().endsWith('/favicon.ico'))clean=false});
-    page.on('response',r=>{if(r.status()>=400&&['document','script','stylesheet','image','font'].includes(r.request().resourceType())&&!r.url().endsWith('/favicon.ico'))clean=false});
+    page.on('pageerror',()=>issue('PAGE_ERROR'));
+    page.on('console',m=>{if(m.type()==='error'&&!m.location().url?.endsWith('/favicon.ico'))issue('CONSOLE_ERROR')});
+    page.on('requestfailed',r=>{if(!r.url().endsWith('/favicon.ico'))issue('REQUEST_FAILED')});
+    page.on('response',r=>{if(r.status()>=400&&['document','script','stylesheet','image','font'].includes(r.request().resourceType())&&!r.url().endsWith('/favicon.ico'))issue('ASSET_HTTP_ERROR')});
     const nav=await page.goto(origin,{waitUntil:'load',timeout:10000});
-    if(!nav?.ok()||await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+4))clean=false;
+    if(!nav?.ok())issue('NAVIGATION');
+    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+4))issue('OVERFLOW');
     if(width===1280){
       for(const t of payload.plan){
         let passed=true;
@@ -57,12 +59,12 @@ try {
               default:throw Error('unsupported step');
             }
           }
-        }catch{passed=false;}
+        }catch{passed=false;issue('ASSERTION');}
         result.cases.push(passed);
       }
     }
     await context.close();
   }
   result.passed=clean&&result.cases.length===payload.plan.length&&result.cases.every(Boolean);
-} catch {} finally {if(browser)await browser.close().catch(()=>{});}
+} catch {if(!result.failureCode)result.failureCode=result.browserRuntimeVerified?'BROWSER_EXECUTION':'GITHUB_BROWSER_LAUNCH';} finally {if(browser)await browser.close().catch(()=>{});}
 console.log(JSON.stringify(result));
