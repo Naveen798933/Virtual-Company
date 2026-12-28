@@ -2,7 +2,7 @@
 // this module never reads, stores or logs them.
 import { ProviderPausedError } from '../core/errors.js';
 
-export const FREE_PROVIDERS = Object.freeze(['openrouter', 'gemini']);
+export const FREE_PROVIDERS = Object.freeze(['cloudflare', 'pollinations', 'ollama', 'openrouter', 'gemini']);
 const QUOTA = /quota|HTTP (?:402|429)|resource.?exhausted|rate.?limit/i;
 const redact = text => String(text || '').replace(/(sk-[\w-]{8,}|AIza[\w-]{20,}|Bearer\s+\S+|key=[^&\s]+)/g, '[REDACTED]').slice(0, 300);
 
@@ -28,7 +28,8 @@ export class FreeGateway {
 
   async generate({ providers = FREE_PROVIDERS, ...params }) {
     const failures = [];
-    for (const name of providers.filter(p => this.clients[p])) {
+    const order = [...new Set([...FREE_PROVIDERS.filter(p=>!['openrouter','gemini'].includes(p)), ...providers])];
+    for (const name of order.filter(p => this.clients[p])) {
       try {
         const r = await this.clients[name].generate(params);
         if (!r?.text?.trim() || r.simulated || /simulation/i.test(r.provider || '')) throw new Error('No live response');

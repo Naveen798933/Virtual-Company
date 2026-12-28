@@ -1,3 +1,4 @@
+import { CloudflareFreeClient, PollinationsFreeClient, OllamaLocalClient, extraFreeProviders } from './additionalFreeProviders.js';
 import { GeminiClient } from './geminiClient.js';
 import { telemetry } from '../observability/telemetry.js';
 
@@ -73,21 +74,24 @@ export class OpenRouterFreeClient {
 }
 
 export class FreeRoleRouter {
-  constructor({ gemini, openrouter, simulationMode } = {}) {
+  constructor({ gemini, openrouter, cloudflare, pollinations, ollama, simulationMode } = {}) {
     this.gemini = gemini || new GeminiClient();
     this.openrouter = openrouter || new OpenRouterFreeClient();
-    this.simulationMode = simulationMode ?? (process.env.SIMULATION_MODE === 'true' || (!this.openrouter.apiKey && this.gemini.simulationMode));
+    this.cloudflare = cloudflare || new CloudflareFreeClient();
+    this.pollinations = pollinations || new PollinationsFreeClient();
+    this.ollama = ollama || new OllamaLocalClient();
+    this.simulationMode = simulationMode ?? (process.env.SIMULATION_MODE === 'true' || (!this.openrouter.apiKey && this.gemini.simulationMode && !extraFreeProviders.some(p=>this[p].apiKey)));
     this.model = 'role-routed-gemini-openrouter';
   }
 
   getRoutingStatus() {
-    return { mode: this.simulationMode ? 'SIMULATION' : 'LIVE', openrouter: { configured: Boolean(this.openrouter.apiKey), model: OPENROUTER_MODEL, roleModels: { PM: DEEPSEEK_PM_MODEL }, preferredRoles: [...OPENROUTER_ROLES] }, gemini: { configured: Boolean(this.gemini.apiKey), model: this.gemini.model, preferredRoles: ['ARCHITECT', 'DEVOPS'] } };
+    return { mode: this.simulationMode ? 'SIMULATION' : 'LIVE', openrouter: { configured: Boolean(this.openrouter.apiKey), model: OPENROUTER_MODEL, roleModels: { PM: DEEPSEEK_PM_MODEL }, preferredRoles: [...OPENROUTER_ROLES] }, gemini: { configured: Boolean(this.gemini.apiKey), model: this.gemini.model, preferredRoles: ['ARCHITECT', 'DEVOPS'] }, ...Object.fromEntries(extraFreeProviders.map(p=>[p,{configured:Boolean(this[p].apiKey),model:this[p].model||null}])) };
   }
 
   async generate(params) {
     if (this.simulationMode) return new GeminiClient({ simulationMode: true }).generate(params);
     const role = String(params.role || '').toUpperCase();
-    const order = OPENROUTER_ROLES.has(role) ? ['openrouter', 'gemini'] : ['gemini', 'openrouter'];
+    const order = OPENROUTER_ROLES.has(role) ? ['openrouter', ...extraFreeProviders, 'gemini'] : ['gemini', ...extraFreeProviders, 'openrouter'];
     const errors = [];
     for (const provider of order) {
       const client = this[provider];
@@ -103,3 +107,4 @@ export class FreeRoleRouter {
     throw new Error('Live AI providers unavailable: ' + (errors.join(', ') || 'none configured'));
   }
 }
+
