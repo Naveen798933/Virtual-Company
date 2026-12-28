@@ -1,21 +1,18 @@
 # Synapse department integration (staged)
 
-The existing production orchestrator is unchanged. The new server-side
+The existing production default is unchanged. A trusted server-only flag `SYNAPSE_DEPARTMENT_MODE=true` selects the experimental workflow for fresh projects. It cannot be set by an API build request. Existing files, task records and approvals are preserved when the experimental mode refuses a non-fresh project. The new server-side
 `runDepartmentPipeline` accepts a CEO executive plan and locked requirements,
 runs the four Development agents, calls independent QA test authoring on the
 existing free-provider gateway, runs Security Auditor and Code Reviewer, and
 uses the pre-existing network-isolated Node and browser gates. Its result is a
-candidate, not a deploy authorization. It never writes the shared workspace or
-creates a platform approval. The authenticated platform ApprovalManager must
-remain the sole deployment authority.
+candidate, not a deploy authorization. The isolated bridge never writes the shared workspace or creates a platform approval. The optional orchestrator verifies the candidate digest, writes only a fresh workspace, verifies database artifact read-back, checks the digest again and requests the existing authenticated platform ApprovalManager gate. No automatic approval or deployment is performed.
 
-The bridge deliberately blocks uncovered mandatory requirements. Generic TAP
-counts are not mapped to requirement IDs. Browser evidence is accepted only
+The bridge deliberately blocks uncovered mandatory requirements. Generic TAP counts are not mapped to functional requirement IDs. Only the known parser-generated test-runner requirement can receive isolated Node evidence when its exact tests/api.test.js exists and the suite passes. Browser evidence is accepted only
 from the isolated browser runner; non-UI requirement-specific test attestation
 (e.g. DB/backend) needs additional implementation. Existing browser plan limits
 also restrict the candidate to five mapped requirements. Vercel runtime and
 provider availability, quota, cost and end-to-end production wiring must be
-checked before enabling this bridge. Do not add paid resources.
+checked before enabling this bridge in production. This local environment has no live OpenRouter or Vercel execution credentials. Do not add paid resources.
 
 The separate Claude quality module retains offline/static analysis, ZIP
 packaging and bounded repair helpers. Host Chrome and raw loopback HTTP
@@ -28,5 +25,5 @@ platform deployment architecture.
 Local checks (runner doubles in handoff tests; Docker availability tested
 fail-closed, legacy host integration skipped):
 ```sh
-node --test src/departments/development/tests/department.integration.test.js src/departments/quality/tests/quality_department.test.js src/departments/departmentPipeline.test.js
+node --test src/departments/development/tests/department.integration.test.js src/departments/quality/tests/quality_department.test.js src/departments/departmentPipeline.test.js tests/department_orchestrator.test.js
 ```

@@ -9,6 +9,9 @@ import { BudgetManager, BudgetExceededError } from '../budget/budgetManager.js';
 import { SandboxExecutor, SecurityError } from '../sandbox/sandboxExecutor.js';
 import { ApprovalManager, GatedActions } from '../approval/approvalManager.js';
 import { CEOAgent } from '../agents/ceoAgent.js';
+import { runDepartmentPipeline } from '../departments/departmentPipeline.js';
+import { executeDepartmentBuild } from '../departments/departmentOrchestrator.js';
+import { FreeGateway } from '../departments/development/index.js';
 import { AgentFactory, AgentRoles } from '../agents/agentFactory.js';
 import { GeminiClient } from '../llm/geminiClient.js';
 import { ModelGateway } from '../llm/modelGateway.js';
@@ -85,6 +88,10 @@ export class Orchestrator {
       });
     }
     this.eventBus = options.eventBus || new EventBus(this.storage);
+    // Only trusted server configuration may turn on the experimental department path.
+    this.departmentMode = options.departmentMode ?? (process.env.SYNAPSE_DEPARTMENT_MODE === 'true');
+    this.departmentPipeline = options.departmentPipeline || runDepartmentPipeline;
+    this.departmentRouter = options.departmentRouter || null;
     this.ceo = options.ceo || new CEOAgent({ llm: this.llm, budgetManager: this.budgetManager, eventBus: this.eventBus });
     this.a2aBus = options.a2aBus || new A2ABus({ storage: this.storage });
     this.squadCoordinator = options.squadCoordinator || new SquadCoordinator({
@@ -641,6 +648,10 @@ export class Orchestrator {
       throw new Error(`Tenant ownership mismatch for project ${projectId}: expected ${project.tenant_id}, got ${options.tenantId}`);
     }
     const jobId = options.jobId || null;
+    if (this.departmentMode && (this.sandbox.listFiles(projectId).some(p=>!p.startsWith('.git-meta/')) ||
+      (await this.storage.listApprovals(projectId,'PENDING',tenantId)).length || (await this.storage.listArtifacts(projectId,tenantId)).length)) {
+      return {projectId,tenantId,status:'FAILED',testPassed:false,testsPassed:false,approval:null,diagnostics:{departmentDecision:'Department mode requires a fresh project; existing workspace, tasks and approvals preserved.'}};
+    }
 
     // Reset or initialize control flags
     this.pipelineControls[projectId] = { paused: false, cancelled: false, pausePromise: null, resolvePause: null };
@@ -678,7 +689,9 @@ export class Orchestrator {
       };
       this.pipelineDiagnostics[projectId] = diagnosticRecord;
 
-      const reqLock = await RequirementParser.parseWithLLM(fullPrompt, this.llm, { projectId });
+      const reqLock = this.departmentMode
+        ? RequirementParser.parse(fullPrompt,{projectId,strictScope:true})
+        : await RequirementParser.parseWithLLM(fullPrompt, this.llm, { projectId });
       diagnosticRecord.domain = reqLock.domain;
       diagnosticRecord.requirementProvider = reqLock.modelProvider || null;
       diagnosticRecord.requirementModel = reqLock.modelUsed || null;
@@ -693,7 +706,14 @@ export class Orchestrator {
       // CEO uses the immutable requirements to assign tasks before generation.
       const teamRoles = this.synthesizer.selectTeam(reqLock.domain, fullPrompt);
       await this._checkControl(projectId);
-      const executivePlan = await this.ceo.planProject({ projectId, tenantId, reqLock, teamRoles });
+      const departmentRouter=this.departmentMode?(this.departmentRouter||new FreeRoleRouter()):null;
+      // The optional route uses only OpenRouter free; deterministic requirement locking avoids extra costs.
+      let planner=this.ceo;
+      if(this.departmentMode){
+        try{planner=new CEOAgent({llm:FreeGateway.fromRouter(departmentRouter),budgetManager:this.budgetManager,eventBus:this.eventBus});}
+        catch{planner=new CEOAgent({eventBus:this.eventBus});}
+      }
+      const executivePlan = await planner.planProject({ projectId, tenantId, reqLock, teamRoles });
       diagnosticRecord.executivePlan = executivePlan;
       const tasks = [];
       for (const task of executivePlan.tasks) {
@@ -706,6 +726,7 @@ export class Orchestrator {
         projectId, tenantId, team: teamRoles, domain: reqLock.domain, title: project.name,
         message: 'Executive coordinator assigned project tasks.'
       });
+      if(this.departmentMode) return await executeDepartmentBuild({orchestrator:this,project,tenantId,jobId,reqLock,executivePlan,tasks,tracker,dag,git,diagnostics:diagnosticRecord,options,router:departmentRouter,pipeline:this.departmentPipeline});
       const prioritizedLock = this.ceo.prioritize(reqLock, executivePlan);
       const synthesized = await this.synthesizer.synthesizeProject(project.name, project.description, options.appType, prioritizedLock, this.llm);
       diagnosticRecord.domain = synthesized.domain;
@@ -1146,3 +1167,4 @@ export class Orchestrator {
     }
   }
 }
+
