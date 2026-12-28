@@ -189,6 +189,7 @@ export async function runBrowserInfrastructureSmoke(options={}) {
   };
   const executor={listFiles:()=>Object.keys(assets),readFileSafely:(_,name)=>{if(!Object.hasOwn(assets,name))throw Error('Unknown smoke asset');return assets[name];}};
   const plan=[{requirementId:'INFRASTRUCTURE_ONLY',name:'Load module and verify input interaction',steps:[{action:'fill',selector:'#name',value:' Browser smoke '},{action:'click',selector:'#go'},{action:'assertText',selector:'#result',value:'Browser smoke'}]}];
-  const result=await runIsolatedBrowserGate({executor,projectId:'browser-infrastructure-smoke',plan,...options});
+  const {runner=runIsolatedBrowserGate,...rest}=options;
+  const result=await runner({executor,projectId:'browser-infrastructure-smoke',plan,...rest});
   return {passed:result.passed===true,browserRuntimeVerified:result.browserRuntimeVerified===true,cases:result.evidence?.length||0,failureCode:result.failureCode||null,scope:'INFRASTRUCTURE_ONLY'};
 }
