@@ -46,7 +46,7 @@ test('independent QA: public module and node module share actual implementation'
 }
 export async function recoverNoteCanary({orchestrator:o,project,tenantId,nodeRunner,browserRunner,persist}){
  const projectId=project.id;
- if(project.name!==CANARY_NAME||project.tenant_id!==tenantId||project.status!=='TESTS_FAILED')return fail('Only the unchanged failed release canary is eligible');
+ if(project.name!==CANARY_NAME||project.tenant_id!==tenantId||!['FAILED','TESTS_FAILED'].includes(project.status))return fail('Only the unchanged failed release canary is eligible');
  if(active.has(projectId))return fail('Verification already active');
  active.add(projectId);
  try{
@@ -54,7 +54,8 @@ export async function recoverNoteCanary({orchestrator:o,project,tenantId,nodeRun
   const diagnostics=JSON.parse(o.sandbox.readFileSafely(projectId,'reports/pipeline-diagnostics.json'));
   if(diagnostics.sourceDigest!==ORIGINAL_BUILD_DIGEST)return fail('Original canary source fingerprint does not match');
   const originalDigest=sourceDigest(o.sandbox,projectId);
-  const {files,plan,reqs}=prepareNoteCanaryCandidate(o.sandbox,projectId,diagnostics);
+  let candidate;try{candidate=prepareNoteCanaryCandidate(o.sandbox,projectId,diagnostics);}catch{return fail('Retained source or locked canary scope differs from the original build');}
+  const {files,plan,reqs}=candidate;
   const executor={listFiles:()=>[...files.keys()],readFileSafely:(_,p)=>{if(!files.has(p))throw Error('Unknown candidate file');return files.get(p);}};
   const testedDigest=sourceDigest(executor,projectId);
   const node=await nodeRunner({executor,projectId,command:'node --test --test-reporter=tap',timeoutMs:20000,maxOutputBytes:100000});
@@ -63,7 +64,7 @@ export async function recoverNoteCanary({orchestrator:o,project,tenantId,nodeRun
   const browser=await browserRunner({executor,projectId,plan});
   if(!browser.passed||!browser.browserRuntimeVerified||!plan.every((t,i)=>browser.evidence?.[i]?.passed===true&&browser.evidence[i].requirementId===t.requirementId&&browser.evidence[i].name===t.name&&browser.evidence[i].steps===t.steps.length))return fail('Actual browser QA: '+(browser.failureCode||'UNVERIFIED'));
   const current=await o.storage.getProject(projectId);
-  if(current?.status!=='TESTS_FAILED'||current.tenant_id!==tenantId||sourceDigest(o.sandbox,projectId)!==originalDigest)return fail('Source or status changed during verification');
+  if(!['FAILED','TESTS_FAILED'].includes(current?.status)||current.tenant_id!==tenantId||sourceDigest(o.sandbox,projectId)!==originalDigest)return fail('Source or status changed during verification');
   const tracker=new CoverageTracker({featureName:project.name,domain:'CUSTOM',explicitRequirements:reqs});
   tracker.verifyAgainstWorkspace(executor,projectId,{passed:true,nodeTestsPassed:true,strictEvidence:true,browserReport:browser,exitCode:0,stdout:node.stdout});
   if(!tracker.generateReport().summary.isFullyVerified)return fail('Requirement evidence incomplete');
