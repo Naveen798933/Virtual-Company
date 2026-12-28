@@ -5,12 +5,9 @@ on:
     paths:
       - 'scripts/github-browser*'
       - '.github/workflows/browser-qa.yml'
+  repository_dispatch:
+    types: [synapse-browser-qa]
   workflow_dispatch:
-    inputs:
-      job_id:
-        description: Opaque Synapse browser job ID (empty runs public fixture)
-        required: false
-        type: string
 permissions:
   contents: read
   id-token: write
@@ -29,7 +26,7 @@ jobs:
         run: docker build -f scripts/github-browser.Dockerfile -t synapse-browser-qa .
       - name: Prepare fixture or retrieve private job
         env:
-          QA_JOB_ID: ${{ inputs.job_id }}
+          QA_JOB_ID: ${{ github.event.client_payload.job_id }}
         run: |
           mkdir -p "$RUNNER_TEMP/synapse-qa"
           if [ -n "$QA_JOB_ID" ]; then
@@ -43,7 +40,7 @@ jobs:
           timeout 75s docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,size=256m --shm-size=256m --memory=1g --pids-limit=256 -v "$RUNNER_TEMP/synapse-qa/payload.json:/input/payload.json:ro" synapse-browser-qa > "$RUNNER_TEMP/synapse-qa/result.json" 2> "$RUNNER_TEMP/synapse-qa/browser-errors.log"
       - name: Report sanitized verification
         env:
-          QA_JOB_ID: ${{ inputs.job_id }}
+          QA_JOB_ID: ${{ github.event.client_payload.job_id }}
         run: |
           if [ -n "$QA_JOB_ID" ]; then
             node scripts/github-browser-bridge.mjs post "$RUNNER_TEMP/synapse-qa/result.json"
