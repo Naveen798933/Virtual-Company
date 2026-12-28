@@ -43,7 +43,7 @@ export class BaseAgent {
       providers: this.routing, role: this.ceoRole,
       systemPrompt: `${this.systemPrompt}\nResponsibilities: ${this.responsibilities.join('; ')}.\n${PROTOCOL}`,
       userMessage: this.buildMessage(input),
-      temperature: 0.2, timeoutMs: 60000, maxOutputTokens: this.maxOutputTokens, responseMimeType: 'application/json'
+      temperature: 0.2, timeoutMs: this.ceoRole === 'DESIGNER' ? 90000 : 120000, maxOutputTokens: this.maxOutputTokens, responseMimeType: 'application/json'
     });
     return { response };
   }
