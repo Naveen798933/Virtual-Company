@@ -79,12 +79,12 @@ export class DevelopmentDepartment {
   resume(runId) { const run = this.#run(runId); run.pause = null; return this.execute(runId); }
 
   /** Targeted change or bug fix on a finished run. */
-  async change(runId, { agent, instruction, errorLog }) {
+  async change(runId, { agent, instruction, errorLog, readOnlyQa }) {
     const run = this.#run(runId);
     if (this.active.has(runId) || !['COMPLETED', 'FAILED'].includes(run.status)) throw new DepartmentError('BUSY', 'Only a finished run can be changed');
     const owner = agent || this.#ownerOf(run, errorLog || instruction);
     if (!this.agents[owner]) throw new DepartmentError('BAD_TASK', 'Unknown agent: ' + owner);
-    run.tasks.push({ id: randomUUID(), agent: owner, mode: errorLog ? 'debug' : 'modify', title: String(instruction || 'Fix the reported error'), requirements: [], errorLog: errorLog ? String(errorLog).slice(-6000) : undefined, status: 'PENDING', attempts: 0, tokensUsed: 0, error: null });
+    run.tasks.push({ id: randomUUID(), agent: owner, mode: errorLog ? 'debug' : 'modify', title: String(instruction || 'Fix the reported error'), requirements: [], errorLog: errorLog ? String(errorLog).slice(-6000) : undefined, ...(readOnlyQa?{readOnlyQa:structuredClone(readOnlyQa)}:{}), status: 'PENDING', attempts: 0, tokensUsed: 0, error: null });
     // Drop tasks that never finished, so an old failure does not block the fix.
     run.tasks = run.tasks.filter(t => ['COMPLETED', 'PENDING'].includes(t.status));
     run.status = 'QUEUED';
@@ -116,7 +116,7 @@ export class DevelopmentDepartment {
       task.attempts++;
       const { response } = await agent.execute({
         mode: task.mode, constraints: run.constraints, artifacts: run.files, feedback, previousModel,
-        task: { title: task.title, requirements: task.requirements, errorLog: task.errorLog },
+        task: { title: task.title, requirements: task.requirements, errorLog: task.errorLog, ...(task.readOnlyQa?{readOnlyQa:task.readOnlyQa}:{}) },
         inbox: run.messages.filter(m => m.to === agent.id)
       }, this.gateway);
       previousModel=response.modelUsed;
