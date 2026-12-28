@@ -2681,17 +2681,24 @@
     });
 
     // 8. Re-Synthesize Pipeline Button
-    document.getElementById('btn-studio-run-pipeline')?.addEventListener('click', async () => {
-      if (!state.activeProject) return;
+    document.getElementById('btn-studio-run-pipeline')?.addEventListener('click', async (event) => {
+      if (!state.activeProject || state.mode === 'demo') return;
+      const button = event.currentTarget;
+      button.disabled = true;
       sound.playClick();
-      showCanvasToast('Re-synthesizing full application pipeline...');
       try {
-        await fetch(`/api/pipeline/run`, {
+        const res = await fetch(`/api/projects/${encodeURIComponent(state.activeProject.id)}/run-all`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId: state.activeProject.id })
+          headers: { 'Content-Type': 'application/json' }
         });
-      } catch (_) {}
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Build request failed (${res.status})`);
+        showCanvasToast(data.status === 'QUEUED' ? 'Build queued. Follow the live logs.' : 'Build started. Follow the live logs.');
+      } catch (err) {
+        showCanvasToast(err.message || 'Build could not start.');
+      } finally {
+        button.disabled = false;
+      }
     });
 
     // 9. Build Panel Tab Bar Switching (code, audit, tests, terminal, git, logs)
