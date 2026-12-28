@@ -148,12 +148,16 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     const counts=parseTapSummary(output.stdout);
     const unitPass=output.exitCode===0&&!output.timedOut&&counts.executed>0&&counts.failed===0&&counts.passed===counts.executed;
     const unit={...counts,exitCode:output.exitCode,isolated:output.exitCode!==126,backendUsed:'VERCEL_ISOLATED',status:output.exitCode===126?S.SANDBOX_UNAVAILABLE:unitPass?S.PASSED:S.FAILED,requirementEvidence:unitPass&&assignment.artifacts.some(a=>a.path==='tests/api.test.js')?reqLock.explicitRequirements.filter(isRunnerRequirement).map(r=>({requirementId:r.id,passed:true})):[]};
+    emit('UNIT_RESULT',`${unit.status}: ${counts.passed}/${counts.executed} passed${output.timedOut?' (timeout)':''}`);
     // Generic TAP counts do not attest individual requirements.
     await checkpoint();
     const b=hasUi&&unitPass ? await browserRunner({executor,projectId,plan}) : null;
     const evidence=plan.filter((t,i)=>b?.evidence?.[i]?.passed===true&&b.evidence[i].requirementId===t.requirementId&&b.evidence[i].name===t.name&&b.evidence[i].steps===t.steps.length).map(t=>({requirementId:t.requirementId,passed:true}));
     const browserPass=Boolean(b?.passed===true&&b.browserRuntimeVerified===true&&evidence.length===plan.length&&plan.length);
     const browser={status:!hasUi?S.SKIPPED:browserPass?S.PASSED:S.FAILED,isolated:browserPass,browserRuntimeVerified:b?.browserRuntimeVerified===true,browserAvailable:b?.browserRuntimeVerified===true,executedAssertions:b?.evidence?.length||0,passedAssertions:evidence.length,failedAssertions:(b?.evidence?.length||0)-evidence.length,requirementEvidence:browserPass?evidence:[]};
+    const allowedBrowserFailures=new Set(['NO_PLAN','CAPACITY','CREATE','BROWSER_TOOLCHAIN','DENY_EGRESS','UPLOAD','OS_ISOLATION','APPLICATION_START','READINESS','BROWSER_EXECUTION','BROWSER_LAUNCH','BROWSER_ASSERTIONS']);
+    const browserFailureCode=browserPass?null:!unitPass?'UNIT_GATE_NOT_PASSED':!hasUi?'NO_UI':allowedBrowserFailures.has(b?.failureCode)?b.failureCode:'NO_VERIFIED_BROWSER_EVIDENCE';
+    emit('BROWSER_RESULT',browserPass?`PASSED: ${evidence.length}/${plan.length} cases verified`:`${browserFailureCode}: ${evidence.length}/${plan.length} cases verified`);
     const qaReport={passed:unitPass&&(!hasUi||browserPass),unit,browser,integration:{status:S.SKIPPED,executed:0,passed:0,failed:0},bugs:[]};
     await checkpoint();
     const report=buildEvidenceReport({assignment,codeReview,securityAudit,qaReport,repairSummary:{iterationsUsed:repairHistory.length,history:repairHistory}});
@@ -173,7 +177,7 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
       releasePackage={zipSha256:createHash('sha256').update(zip.buffer).digest('hex'),zipBytes:zip.buffer.length,includedFiles:zip.includedFiles,excludedFiles:zip.excludedFiles};
       emit('DEVOPS_PACKAGE','Verified source packaged; authenticated approval is still required.');
     }
-    return {status:report.decision,runId,releaseReady:report.releaseReady,report,sourceDigest:sourceDigest(executor,projectId),artifacts:assignment.artifacts,development:result,releasePackage,repairHistory,verification:{nodeExitCode:unit.exitCode,browserReport:browserPass?{...b,evidence:b.evidence,passed:true,browserRuntimeVerified:true}:null},requiresPlatformApproval:true};
+    return {status:report.decision,runId,releaseReady:report.releaseReady,report,sourceDigest:sourceDigest(executor,projectId),artifacts:assignment.artifacts,development:result,releasePackage,repairHistory,verification:{nodeExitCode:unit.exitCode,browserFailureCode,browserReport:browserPass?{...b,evidence:b.evidence,passed:true,browserRuntimeVerified:true}:null},requiresPlatformApproval:true};
     }
     async function repair(owner,reason){
       // Never send detected secrets, untrusted stdout, or arbitrary browser exception text to a model.
