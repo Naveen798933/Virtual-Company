@@ -11,7 +11,6 @@ import { ApprovalManager, GatedActions, ApprovalRequiredError } from '../approva
 import { AgentFactory, AgentRoles } from '../agents/agentFactory.js';
 import { GeminiClient } from '../llm/geminiClient.js';
 import { ModelGateway } from '../llm/modelGateway.js';
-import { FreeRoleRouter } from '../llm/freeRoleRouter.js';
 import { EventBus, BusEvents } from '../core/eventBus.js';
 import { Orchestrator } from '../core/orchestrator.js';
 import { StageDefinitions } from '../core/pipelineDAG.js';
@@ -47,11 +46,11 @@ import { V2Router } from './v2Router.js';
 import { WebSocketGateway } from './websocketGateway.js';
 
 // ── Utility: safe integer limit parsing (prevents NaN from reaching SQL) ──────
+let browserSmokeNextAt=0;
 const safeLimit = (val, def = 20, max = 200) =>
   Math.max(1, Math.min(max, parseInt(val, 10) || def));
 
 export const OFFICE_EMPLOYEES = [
-  { id: 'emp-ceo', name: 'Executive Coordinator', role: 'CEO', title: 'CEO / Executive Coordinator', department: 'ceo_cabin', status: 'IDLE', task: 'Awaiting project', completion: 0, avatarColor: '#f5c451', skills: ['Locked Scope', 'Task Assignment', 'QA Decisions', 'Human Release Gate'] },
   { id: 'emp-pm', name: 'Sofia Ramos', role: 'PM', title: 'Project Manager / Orchestrator', department: 'pm_area', status: 'IDLE', task: 'Monitoring Organization DAG', completion: 100, avatarColor: '#38bdf8', skills: ['Roadmaps', 'PRD', 'DAG Scheduling', 'Resource Allocation'] },
   { id: 'emp-ba', name: 'Elena Rostova', role: 'BA', title: 'Senior Business Analyst', department: 'ui_ux', status: 'IDLE', task: 'Synthesizing User Stories', completion: 100, avatarColor: '#818cf8', skills: ['Requirements Gathering', 'User Stories', 'Acceptance Criteria', 'Domain Modeling'] },
   { id: 'emp-designer', name: 'Maya Lin', role: 'DESIGNER', title: 'Lead UI/UX Designer', department: 'ui_ux', status: 'IDLE', task: 'Polishing Glassmorphic Design System', completion: 100, avatarColor: '#f472b6', skills: ['Design Systems', 'Micro-interactions', 'Accessibility', 'Figma Tokens'] },
@@ -127,12 +126,10 @@ export class VirtualHouseServer {
     const hasLiveKey = Boolean(process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith('mock_'));
     const defaultSimulation = options.simulationMode !== undefined
       ? Boolean(options.simulationMode)
-      : ((!hasLiveKey && !process.env.OPENROUTER_API_KEY) || process.env.SIMULATION_MODE === 'true');
+      : (!hasLiveKey || process.env.SIMULATION_MODE === 'true');
 
     if (options.llm) {
       this.llm = options.llm;
-    } else if (process.env.OPENROUTER_API_KEY) {
-      this.llm = new FreeRoleRouter({ simulationMode: defaultSimulation });
     } else if (process.env.ENABLE_V2_MULTI_MODEL_GATEWAY === 'true') {
       this.llm = new ModelGateway({ simulationMode: defaultSimulation });
     } else {
@@ -362,8 +359,7 @@ export class VirtualHouseServer {
    */
   async ensureProjectWorkspaceRestored(projectId, tenantId = null, { force = false } = {}) {
     const existingFiles = this.sandbox.listFiles(projectId);
-    // Git bookkeeping alone does not establish that source files survived a restart.
-    if (!force && existingFiles.some(file => !file.startsWith('.git-meta/'))) {
+    if (!force && existingFiles.length > 0) {
       return { restored: false, fileCount: existingFiles.length, files: existingFiles };
     }
     const project = await this.storage.getProject(projectId);
@@ -492,10 +488,7 @@ export class VirtualHouseServer {
       });
 
       this.sseClients.add(res);
-      // Keep proxies from dropping a quiet stream.
-      const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 20000);
-      heartbeat.unref?.();
-      req.on('close', () => { clearInterval(heartbeat); this.sseClients.delete(res); });
+      req.on('close', () => this.sseClients.delete(res));
       return;
     }
 
@@ -902,9 +895,6 @@ export class VirtualHouseServer {
           try { gitLog = this.orchestrator.getGit(activeProject.id).getLog(10); } catch (_) {}
         }
 
-        const executiveDiagnostics = activeProject ? this.orchestrator.getDiagnostics(activeProject.id) : null;
-        const lastExecutiveLog = auditLogs.find(row => row.agent_role === 'CEO' && row.event_type === 'CEO_DECISION');
-        const executiveStatus = lastExecutiveLog ? { message: lastExecutiveLog.details, phase: String(lastExecutiveLog.details || '').split(':',1)[0] } : null;
         const statusPayload = JSON.stringify({
           status: 'ONLINE',
           uptimeSec: process.uptime(),
@@ -917,8 +907,6 @@ export class VirtualHouseServer {
           gitLog,
           stageDefinitions: StageDefinitions,
           llmMode: this.llm.simulationMode ? 'SIMULATION' : 'LIVE',
-          llmRouting: this.llm.getRoutingStatus?.() || null,
-          executive: executiveDiagnostics?.executivePlan || executiveStatus ? { planning: executiveDiagnostics?.executivePlan?.modelStatus || null, qa: executiveDiagnostics?.executiveQA || null, release: executiveDiagnostics?.executiveRelease || null, latest: executiveStatus } : null,
           employees: OFFICE_EMPLOYEES,
           team: Object.values(this.team).map(a => ({
             role: a.role, name: a.name, systemPrompt: a.systemPrompt
@@ -1704,6 +1692,18 @@ export class VirtualHouseServer {
         return;
       }
 
+      if (pathname.match(/^\/api\/projects\/([^/]+)\/browser-smoke$/) && method === 'POST') {
+        const projectId=pathname.split('/')[3];
+        if(!this.authEnabled){res.writeHead(403,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Authentication required'}));return;}
+        if(!(await this.authMiddleware.requireProjectAccess(req,res,projectId,Permissions.SANDBOX_RUN)))return;
+        if(Date.now()<browserSmokeNextAt){res.writeHead(429,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Browser infrastructure check cooldown active'}));return;}
+        browserSmokeNextAt=Date.now()+120000;
+        const {runBrowserInfrastructureSmoke}=await import('../qa/isolatedBrowserGate.js');
+        const result=await runBrowserInfrastructureSmoke();
+        res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
+        res.end(JSON.stringify(result));return;
+      }
+
       if (pathname.match(/^\/api\/projects\/([^/]+)\/run-tests$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
         if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
@@ -2059,31 +2059,11 @@ export class VirtualHouseServer {
         return;
       }
 
-      // Authenticated preview launch. Browser frame navigation cannot attach a bearer header.
-      if (pathname.match(/^\/api\/projects\/([^/]+)\/preview\/launch$/) && method === 'POST') {
-        const projectId = pathname.split('/')[3];
-        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
-        const effectiveTenantId = req.tenantId || req.user?.tenantId || req.headers?.['x-tenant-id'];
-        if (!this.authEnabled && process.env.NODE_ENV !== 'production') {
-          const project = await this.storage.getProject(projectId);
-          if (!project || (effectiveTenantId && project.tenant_id !== effectiveTenantId)) {
-            res.writeHead(404, {'Content-Type':'application/json','Cache-Control':'no-store'});
-            res.end(JSON.stringify({ error: 'Project not found' })); return;
-          }
-          res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'});
-          res.end(JSON.stringify({ url: '/api/projects/' + encodeURIComponent(projectId) + '/preview/', isolated: false }));
-          return;
-        }
-        await this.previewManager.handlePreviewRequest(req, res, projectId, '', effectiveTenantId, { launch: true });
-        return;
-      }
-
       // ── Project Live Preview (Dynamic Router & Proxy) ───────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/preview(\/.*)?$/)) {
         if (this.authEnabled && !this.authMiddleware.requireAuth(req, res)) return;
         const parts = pathname.split('/');
         const projectId = parts[3];
-        if (this.authEnabled && process.env.NODE_ENV === 'production' && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
         const subpath = parts.slice(5).join('/') || query.file || '';
         const effectiveTenantId = req.tenantId || req.headers?.['x-tenant-id'];
 
@@ -2537,8 +2517,7 @@ export class VirtualHouseServer {
 
     if (finalExt === '.html') headers['Cache-Control']='no-cache';
     if (['.js', '.css', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.woff', '.woff2', '.ico'].includes(finalExt)) {
-      headers['Cache-Control'] = pathname.startsWith('/vendor/') ? 'public, max-age=604800'
-        : ['.js', '.css'].includes(finalExt) ? 'no-cache' : 'public, max-age=3600';
+      headers['Cache-Control'] = ['.js', '.css'].includes(finalExt) ? 'no-cache' : 'public, max-age=3600';
     }
 
     try {
@@ -2595,7 +2574,7 @@ export class VirtualHouseServer {
         });
         if (process.env.NODE_ENV !== 'test') {
           console.log(`[HTTP Server] AI Virtual Software House Control Center live at http://${this.host}:${this.port}`);
-          console.log(`[LLM] Mode: ${this.llm.simulationMode ? '🤖 Intelligent Simulation (set GEMINI_API_KEY for live mode)' : '⚡ Live AI API'}`);
+          console.log(`[LLM] Mode: ${this.llm.simulationMode ? '🤖 Intelligent Simulation (set GEMINI_API_KEY for live mode)' : '⚡ Live Gemini API'}`);
         }
         resolve(`http://${this.host}:${this.port}`);
       });
