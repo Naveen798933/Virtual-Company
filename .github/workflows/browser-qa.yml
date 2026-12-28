@@ -54,7 +54,7 @@ jobs:
           if [ -n "$QA_JOB_ID" ]; then
             node scripts/github-browser-bridge.mjs post "$RUNNER_TEMP/synapse-qa/result.json"
           else
-            node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1])); if(!r.passed||!r.browserRuntimeVerified||r.cases.length!==1||r.cases[0]!==true)process.exit(1); console.log("Real Chromium fixture passed")' "$RUNNER_TEMP/synapse-qa/result.json"
+            node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1])); if(!r.passed||!r.browserRuntimeVerified||r.cases.length!==1||r.cases[0]!==true){console.log(JSON.stringify({runtime:r.browserRuntimeVerified===true,cases:r.cases.map(v=>v===true),failureCode:r.failureCode||null,diagnostics:r.diagnostics}));process.exit(1);} console.log("Real Chromium fixture passed")' "$RUNNER_TEMP/synapse-qa/result.json"
           fi
       - name: Remove temporary job data
         if: always()
