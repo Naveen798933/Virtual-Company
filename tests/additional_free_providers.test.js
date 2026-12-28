@@ -78,3 +78,10 @@ test('shared authorization or paid response never triggers a second Cloudflare c
    await assert.rejects(c.generate(options),/403|nonzero cost/);assert.equal(calls,1);
  }
 });
+
+test('explicit role model preference stays within fixed free allowlist',async()=>{
+ const names=[];const c=new CloudflareFreeClient({apiKey:'test',accountId:id,freePlanVerified:true,fetchImpl:async(url,req)=>{names.push(JSON.parse(req.body).model);return ok(chat)}});
+ await c.generate({...options,preferredCloudflareModel:'@cf/qwen/qwen3.8-27b'});
+ await c.generate({...options,preferredCloudflareModel:'paid/unapproved'});
+ assert.deepEqual(names,['@cf/qwen/qwen3.8-27b','@cf/google/gemma-4-26b-a4b-it']);
+});
