@@ -1,0 +1,31 @@
+{
+  "name": "@synapse/quality-security-department",
+  "version": "1.0.0",
+  "description": "Independent zero-dependency AI Quality Engineering, Cybersecurity, and DevOps Department module for Synapse Virtual Company.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./contracts": "./src/contracts.js",
+    "./adapters/ceo": "./src/adapters/ceoAdapter.js",
+    "./adapters/eventBus": "./src/adapters/eventBusAdapter.js",
+    "./adapters/approval": "./src/adapters/approvalAdapter.js",
+    "./adapters/llm": "./src/adapters/freeTierLlmAdapter.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "keywords": [
+    "synapse",
+    "quality-engineering",
+    "security-audit",
+    "devops",
+    "sandbox",
+    "multi-agent",
+    "zero-dependency"
+  ],
+  "license": "MIT"
+}
