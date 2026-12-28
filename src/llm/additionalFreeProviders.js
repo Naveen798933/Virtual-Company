@@ -1,6 +1,7 @@
 // Extra inference adapters. Opt in only to independently verified free accounts.
 // Endpoints are fixed: no arbitrary remote hosts, credentials in URLs, or paid model fallback.
-const CF_MODEL = '@cf/zai-org/glm-4.7-flash';
+// Verified on Workers Free using live structured-output probes. Never add paid-only models.
+const CF_MODELS = Object.freeze(['@cf/google/gemma-4-26b-a4b-it','@cf/qwen/qwen3.8-27b']);
 const LOCAL_MODEL = 'qwen2.5-coder:7b';
 const POLL_CATALOG = 'https://gen.pollinations.ai/models?category=text&free=true&agent=false&source=official';
 const POLL_CHAT = 'https://gen.pollinations.ai/v1/chat/completions';
@@ -47,12 +48,29 @@ export class CloudflareFreeClient extends QuotaClient {
   constructor({apiKey=process.env.CLOUDFLARE_AI_API_TOKEN||process.env.CLOUDFLARE_API_TOKEN, accountId=process.env.CLOUDFLARE_ACCOUNT_ID, freePlanVerified=process.env.CLOUDFLARE_AI_FREE_PLAN_VERIFIED==='true',fetchImpl}={}){
     super({fetchImpl,maxDaily:40,maxMinute:5});
     this.apiKey=freePlanVerified&&/^[a-f0-9]{32}$/i.test(accountId||'')?apiKey:null;
-    this.accountId=accountId;this.provider='cloudflare';this.model=CF_MODEL;
+    this.accountId=accountId;this.provider='cloudflare';this.model=CF_MODELS[0];this.models=CF_MODELS;this.modelCooldowns=new Map();
   }
   async generate(p){
     if(!this.apiKey)throw Error('Cloudflare free plan not configured');
     // Workers Free enforces the account-wide neuron limit. Never select gateway or third-party models.
-    return this.chat('https://api.cloudflare.com/client/v4/accounts/'+this.accountId+'/ai/v1/chat/completions',this.apiKey,CF_MODEL,p);
+    const errors=[];
+    for(const model of CF_MODELS){
+      if((this.modelCooldowns.get(model)||0)>Date.now())continue;
+      try{
+        const answer=await this.chat('https://api.cloudflare.com/client/v4/accounts/'+this.accountId+'/ai/v1/chat/completions',this.apiKey,model,p,{
+          chat_template_kwargs:{enable_thinking:false},store:false,
+          ...(jsonRequested(p)?{response_format:{type:'json_object'}}:{})
+        });
+        return {...answer,fallbackTriggered:model!==CF_MODELS[0]};
+      }catch(err){
+        // Account quota/auth/cost failures affect every model. Never spend another call.
+        if(/quota|HTTP (?:400|401|402|403|429)|not configured|nonzero cost/i.test(err.message))throw err;
+        if(/network request failed|HTTP (?:408|5\d\d)/i.test(err.message))this.modelCooldowns.set(model,Date.now()+90000);
+        if(/HTTP (?:404|410)/i.test(err.message))this.modelCooldowns.set(model,Date.now()+3600000);
+        errors.push(err.message);
+      }
+    }
+    throw Error('Cloudflare models unavailable: '+(errors.join('; ')||'model cooldown'));
   }
 }
 export class PollinationsFreeClient extends QuotaClient {
