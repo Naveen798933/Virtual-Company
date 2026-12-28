@@ -96,23 +96,38 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
   try{
     // Install only pinned trusted browser tooling before any generated code enters the VM.
     sandbox=await create({...runnerOptions(env,[],240_000),networkPolicy:{allow:['registry.npmjs.org']}});
-    stage='browser-toolchain';
-    await sandbox.mkDir('qa-toolchain');
-    // Explicit manifest and working directory make npm's module resolution
-    // independent of the SDK's default command working directory.
+    // Use a trusted shell and explicit absolute paths; SDK cwd handling
+    // must not determine where the browser dependencies are installed.
+    stage='toolchain-directory';
+    const mkdir=await sandbox.runCommand({cmd:'sh',args:['-c','mkdir -p "$1" && test -w "$1"','sh',TOOL],timeoutMs:10000});
+    if(mkdir.exitCode!==0)return fail('Browser toolchain directory unavailable');
+    stage='toolchain-manifest';
     const dependencies={'playwright-core':'1.66.1','@sparticuz/chromium':'158.0.1'};
-    await sandbox.writeFiles([{path:'qa-toolchain/package.json',content:Buffer.from(JSON.stringify({private:true,type:'module',dependencies}))}]);
-    const install=await sandbox.runCommand({cmd:'npm',args:['install','--ignore-scripts','--no-audit','--no-fund','--registry=https://registry.npmjs.org'],cwd:TOOL,timeoutMs:100_000});
-    if(install.exitCode!==0)return fail('Browser toolchain installation failed');
+    const manifest=JSON.stringify({private:true,type:'module',dependencies});
+    const write=await sandbox.runCommand({cmd:'node',args:['-e',"require('node:fs').writeFileSync(process.argv[1],process.argv[2])",TOOL+'/package.json',manifest],timeoutMs:10000});
+    if(write.exitCode!==0)return fail('Browser toolchain manifest unavailable');
+    stage='toolchain-install';
+    const install=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; cd "$1"; exec npm install --ignore-scripts --no-audit --no-fund --fetch-retries=0 --registry=https://registry.npmjs.org','sh',TOOL],timeoutMs:100_000});
+    if(install.exitCode!==0){
+      const output=String(await install.stderr());
+      if(/ETARGET|E404|No matching version found/i.test(output))stage='toolchain-version';
+      else if(/EAI_AGAIN|ENOTFOUND|ENETUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH/i.test(output))stage='toolchain-network';
+      else if(/EACCES|EPERM|Permission denied/i.test(output))stage='toolchain-permission';
+      else if(/ENOSPC/i.test(output))stage='toolchain-storage';
+      return fail('Browser toolchain installation failed');
+    }
+    stage='toolchain-files';
+    const installed=await sandbox.runCommand({cmd:'sh',args:['-c','test -f "$1/node_modules/playwright-core/package.json" && test -f "$1/node_modules/@sparticuz/chromium/package.json"','sh',TOOL],timeoutMs:10000});
+    if(installed.exitCode!==0)return fail('Pinned browser packages missing after installation');
     stage='deny-egress';
     await sandbox.update({networkPolicy:'deny-all'});
     // Require installed, importable pinned packages before any generated code
     // is uploaded. No model-generated code executes during this preflight.
     stage='playwright-import';
-    const pw=await sandbox.runCommand({cmd:'node',args:['--input-type=module','-e',"const p=await import('playwright-core'); if(typeof p.chromium?.launch!=='function')process.exit(1)"],cwd:TOOL,timeoutMs:10000});
+    const pw=await sandbox.runCommand({cmd:'sh',args:['-c','cd "$1" && exec node --input-type=module -e "$2"','sh',TOOL,"const p=await import('playwright-core'); if(typeof p.chromium?.launch!=='function')process.exit(1)"],timeoutMs:10000});
     if(pw.exitCode!==0)return fail('Playwright package import failed');
     stage='chromium-import';
-    const chrome=await sandbox.runCommand({cmd:'node',args:['--input-type=module','-e',"const p=await import('@sparticuz/chromium'); if(typeof p.default?.executablePath!=='function')process.exit(1)"],cwd:TOOL,timeoutMs:10000});
+    const chrome=await sandbox.runCommand({cmd:'sh',args:['-c','cd "$1" && exec node --input-type=module -e "$2"','sh',TOOL,"const p=await import('@sparticuz/chromium'); if(typeof p.default?.executablePath!=='function')process.exit(1)"],timeoutMs:10000});
     if(chrome.exitCode!==0)return fail('Chromium package import failed');
     // No generated source, credentials or package scripts were present during network provisioning.
     stage='upload';
