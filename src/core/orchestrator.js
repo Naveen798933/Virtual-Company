@@ -1,4 +1,4 @@
-import { runIsolatedBrowserGate } from '../qa/isolatedBrowserGate.js';
+import { runPreferredBrowserGate } from '../qa/githubBrowserGate.js';
 import { sourceDigest, parseApprovalPayload } from '../qa/sourceDigest.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -105,7 +105,7 @@ export class Orchestrator {
     this.memoryService = options.memoryService || new MemoryService({ storage: this.storage });
     this.browserQARunner = options.browserQARunner || new BrowserTestRunner({ storage: this.storage });
     this.synthesizer = new SoftwareSynthesizer();
-    this.isolatedBrowserGate = options.isolatedBrowserGate || runIsolatedBrowserGate;
+    this.isolatedBrowserGate = options.isolatedBrowserGate || runPreferredBrowserGate;
     this.requireBrowserGate = options.requireBrowserGate ?? (process.env.NODE_ENV === 'production');
     this.pipelineControls = {}; // projectId -> { paused: boolean, cancelled: boolean }
     this.dags = {};   // projectId -> PipelineDAG
@@ -987,6 +987,7 @@ export class Orchestrator {
 
       diagnosticRecord.testExitCode = testRun.exitCode;
       diagnosticRecord.sourceDigest = sourceDigest(this.sandbox,projectId);
+      diagnosticRecord.browserPlan = browserPlan;
       diagnosticRecord.browserVerification = browserReport || {browserRuntimeVerified:false,passed:false,failures:[this.requireBrowserGate?'Node tests failed before browser execution':'Browser gate not required in development']};
       diagnosticRecord.pipelineStages['STAGE_QA'] = {
         status: finalTestPassed ? 'COMPLETED' : 'FAILED',
