@@ -1420,7 +1420,7 @@
       'agent.moved', 'agent.working', 'task.handoff', 'code.generated',
       'review.started', 'test.started', 'test.passed', 'approval.required',
       'deployment.completed', 'task.completed', 'STAGE_STARTED', 'STAGE_COMPLETED',
-      'CEO_DECISION', 'team.mobilized', 'AGENT_THOUGHT', 'TEST_PASSED', 'GIT_COMMIT', 'APPROVAL_REQUIRED',
+      'CEO_DECISION', 'DEV_DEPARTMENT', 'DEPARTMENT_PIPELINE', 'team.mobilized', 'AGENT_THOUGHT', 'TEST_PASSED', 'GIT_COMMIT', 'APPROVAL_REQUIRED',
       'PROJECT_CREATED', 'PIPELINE_COMPLETE', 'FILE_MODIFIED', 'preview.ready','preview.inspectable',
       'preview.updated', 'preview.error', 'preview.restarted',
       'FEATURE_BUILD_STARTED', 'REQUIREMENT_LOCKED', 'AUDIT_ITERATION_STARTED',
@@ -1488,12 +1488,43 @@
 
   function handleSSEEvent(eventType, payload) {
     appendTelemetryLog(eventType, payload);
-    if (RUN_END_NOTES[eventType]) releaseAgents(null, RUN_END_NOTES[eventType]);
+    if (RUN_END_NOTES[eventType]) releaseAgents(null, eventType==='PIPELINE_COMPLETE'&&payload.testsPassed!==true?'Stopped: verification incomplete':RUN_END_NOTES[eventType]);
     if (eventType === 'review.started') releaseAgents(['PM', 'BA', 'DESIGNER', 'FRONTEND', 'BACKEND', 'DATABASE', 'AI_ENGINEER']);
     if (eventType === 'test.started') releaseAgents(['CODE_REVIEWER', 'SECURITY']);
     if (eventType === 'test.passed') releaseAgents(['QA']);
 
-    if (eventType === 'CEO_DECISION') {
+    if (eventType === 'DEV_DEPARTMENT') {
+      const emp=EMPLOYEES.find(e=>e.role===payload.agentRole);
+      if(payload.phase==='TASK_STARTED'&&emp){
+        Object.assign(emp,{status:'WORKING',state:'working',task:String(payload.message||'Department task started'),completion:0});
+        updateStageStepper('STAGE_DEV','RUNNING');
+      } else if(payload.phase==='TASK_COMPLETED'&&emp){
+        Object.assign(emp,{status:'IDLE',state:'idle',task:'Department task completed',completion:100});
+      } else if(['PAUSED','FAILED'].includes(payload.phase)){
+        releaseAgents(null,'Stopped: department '+payload.phase.toLowerCase());
+      } else if(payload.phase==='HANDOFF'&&payload.fromRole&&payload.toRole){
+        handleSSEEvent('task.handoff',{fromRole:payload.fromRole,toRole:payload.toRole});
+      }
+    } else if(eventType==='DEPARTMENT_PIPELINE'){
+      const phase=payload.phase;
+      if(phase==='DEVELOPMENT')updateStageStepper('STAGE_DEV','RUNNING');
+      if(phase==='QA_AUTHOR'||phase==='ISOLATED_QA'){
+        updateStageStepper('STAGE_QA','RUNNING');
+        const qa=EMPLOYEES.find(e=>e.role==='QA');
+        if(qa)Object.assign(qa,{status:'WORKING',state:'testing',task:String(payload.message||'Independent QA')});
+        renderBuildQA('running',{message:String(payload.message||'Independent QA')});
+      } else if(phase==='REPAIR'){
+        renderBuildQA('repair',{message:String(payload.message||'Targeted repair')});
+      } else if(phase==='DEVOPS_PACKAGE'){
+        updateStageStepper('STAGE_BUILD','RUNNING');
+        releaseAgents(['QA'],'Work completed');
+        const devops=EMPLOYEES.find(e=>e.role==='DEVOPS');
+        if(devops)Object.assign(devops,{status:'WORKING',state:'working',task:'Release package verified; approval pending'});
+      } else if(phase==='REVIEW_FINISHED'&&payload.message!=='READY_FOR_HUMAN_APPROVAL'){
+        renderBuildQA('fail',{message:String(payload.message||'Independent QA blocked')});
+      }
+      showCanvasToast(String(payload.message||phase));
+    } else if (eventType === 'CEO_DECISION') {
       const ceo = EMPLOYEES.find(e => e.role === 'CEO');
       const terminal = ['AWAITING_APPROVAL', 'BLOCKED', 'FAILED', 'CANCELLED'].includes(payload.phase);
       if (payload.phase === 'REPAIR') renderBuildQA('repair', { repairs: payload.attempt, message: payload.message });
@@ -1797,7 +1828,7 @@
     const terminal = document.getElementById('global-telemetry-terminal');
     if (!terminal) return;
     const time = new Date().toLocaleTimeString();
-    const str = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    const str = typeof payload === 'string' ? payload : ['DEV_DEPARTMENT','DEPARTMENT_PIPELINE','CEO_DECISION'].includes(type) ? [payload.phase,payload.agentRole,payload.message].filter(Boolean).join(' · ') : JSON.stringify(payload);
     const line = document.createElement('div');
     line.className = 'log-line';
     line.innerHTML = `<span style="color:#64748b">[${time}]</span> <span style="color:#38bdf8;font-weight:700">[${escapeHtml(type)}]</span> <span style="color:#cbd5e1">${escapeHtml(str.slice(0, 160))}</span>`;

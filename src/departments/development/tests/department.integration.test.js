@@ -52,6 +52,11 @@ test('CEO plan drives all four agents, which share files and messages', async ()
   assert.match(seen[2].userMessage, /table todos/);
   assert.match(seen[3].userMessage, /GET \/todos/);
   assert.equal(result.usage.total, 400);
+  const handoffs = events.filter(e => e.payload.phase === 'HANDOFF').map(e => e.payload);
+  assert.ok(handoffs.some(e => e.fromRole === 'DESIGNER' && e.toRole === 'FRONTEND'));
+  assert.ok(handoffs.some(e => e.fromRole === 'DATABASE' && e.toRole === 'BACKEND'));
+  assert.ok(handoffs.every(e => e.projectId === 'p1' && e.tenantId === 't1'));
+  assert.doesNotMatch(JSON.stringify(handoffs), /use #list|table todos/);
   assert.ok(dept.logs(id).some(l => l.event === 'RUN_COMPLETED'));
 
   const root = await mkdtemp(path.join(os.tmpdir(), 'devdept-sbx-'));

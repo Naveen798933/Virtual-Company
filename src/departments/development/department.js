@@ -130,7 +130,10 @@ export class DevelopmentDepartment {
         const mine = errors.filter(e => touched.includes(e.file) && !/^(Unresolved local import|Missing referenced asset)/.test(e.message));
         if (mine.length) { feedback = mine.map(e => e.file + ': ' + e.message); this.#log(run, 'VALIDATION_FAILED', feedback.join(' | '), task); continue; }
         run.files = draft;
-        for (const m of reply.messages) if (this.agents[m.to] && m.to !== agent.id) run.messages.push({ id: randomUUID(), from: agent.id, to: m.to, content: String(m.content).slice(0, 4000), at: now() });
+        for (const m of reply.messages) if (this.agents[m.to] && m.to !== agent.id) {
+          run.messages.push({ id: randomUUID(), from: agent.id, to: m.to, content: String(m.content).slice(0, 4000), at: now() });
+          try { this.hooks.onEvent?.({event:'HANDOFF',message:agent.id+' → '+m.to,agent:agent.id,fromRole:agent.ceoRole,toRole:this.agents[m.to].ceoRole,runId:run.id,projectId:run.projectId,tenantId:run.tenantId,taskId:task.id}); } catch {}
+        }
         task.status = 'COMPLETED'; task.summary = reply.summary; task.error = null;
         this.#log(run, 'TASK_COMPLETED', touched.join(', '), task);
         return;
