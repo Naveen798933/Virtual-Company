@@ -8,10 +8,14 @@ const URL = 'http://127.0.0.1:3001/';
 const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'];
 export const browserRunnerSource = String.raw`
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
 const plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
 const origin='http://127.0.0.1:3001/';
+const staticMode=process.argv[2]==='static';
+const root='/vercel/sandbox/workspace/public';
+const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon','.woff2':'font/woff2','.woff':'font/woff'};
 const failures=[], evidence=[];
 let browser, launched=false;
 try {
@@ -22,7 +26,18 @@ try {
     await context.route('**/*', async route=>{
       const u=new URL(route.request().url());
       if(u.origin!==new URL(origin).origin) return route.abort();
-      return route.continue();
+      if(!staticMode)return route.continue();
+      // Real Chromium loads the exact isolated source bytes. A dependency-free
+      // static app requires no detached process or loopback HTTP service.
+      // Only the generated public directory is visible through the route.
+      const method=route.request().method();
+      if(method!=='GET'&&method!=='HEAD')return route.fulfill({status:405,body:'Method not allowed'});
+      try {
+        const target=path.resolve(root,'.'+decodeURIComponent(u.pathname==='/'?'/index.html':u.pathname));
+        if(!target.startsWith(root+'/'))throw Error('outside public directory');
+        const body=await fs.readFile(target);
+        return route.fulfill({status:200,contentType:mime[path.extname(target)]||'application/octet-stream',body:method==='HEAD'?Buffer.alloc(0):body});
+      }catch{return route.fulfill({status:404,body:'Not found'});}
     });
     const page=await context.newPage();
     page.setDefaultTimeout(3500);
@@ -61,15 +76,9 @@ try {
   }
 }catch(e){failures.push('Browser runtime: '+String(e.message).slice(0,250));}
 finally{if(browser)await browser.close().catch(()=>{});}
-const result={browserRuntimeVerified:launched,passed:failures.length===0&&evidence.length===plan.length&&evidence.every(x=>x.passed),evidence,failures:failures.slice(0,20)};
+const result={browserRuntimeVerified:launched,deliveryMode:staticMode?'ISOLATED_STATIC_ASSETS':'ISOLATED_LOOPBACK_HTTP',passed:failures.length===0&&evidence.length===plan.length&&evidence.every(x=>x.passed),evidence,failures:failures.slice(0,20)};
 console.log('SYNAPSE_BROWSER_RESULT '+JSON.stringify(result));
 process.exitCode=result.passed?0:1;
-`;
-
-const staticServer=String.raw`
-import http from 'node:http';import fs from 'node:fs/promises';import path from 'node:path';
-const root='/tmp/synapse-qa-app/public';
-http.createServer(async(req,res)=>{try{const url=new URL(req.url,'http://localhost');const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+'/'))throw Error();const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml'};const body=await fs.readFile(target);res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});res.end(body);}catch{if(!res.headersSent)res.writeHead(404);res.end('Not found');}}).listen(3001,'127.0.0.1');
 `;
 
 let activeBrowserGates=0;
@@ -95,19 +104,23 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     for(const f of files){let p=path.posix.dirname(f.path);while(p!=='.'){dirs.add(p);p=path.posix.dirname(p);}}
     for(const d of [...dirs].sort((a,b)=>a.split('/').length-b.split('/').length))await sandbox.mkDir(d);
     await sandbox.writeFiles(files);
-    await sandbox.writeFiles([{path:'qa-toolchain/runner.mjs',content:Buffer.from(browserRunnerSource)},{path:'qa-toolchain/plan.json',content:Buffer.from(JSON.stringify(plan))},{path:'qa-toolchain/static.mjs',content:Buffer.from(staticServer)}]);
+    await sandbox.writeFiles([{path:'qa-toolchain/runner.mjs',content:Buffer.from(browserRunnerSource)},{path:'qa-toolchain/plan.json',content:Buffer.from(JSON.stringify(plan))}]);
     const dynamic=files.some(f=>f.path==='workspace/src/server.js');
-    stage='os-isolation';
-    const setup=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; test "$(id -u)" = 0; test "$(runuser -u nobody -- id -u)" != 0; chmod 700 '+TOOL+'; mv workspace '+APP+'; chown -R nobody '+APP+'; chmod -R u+rwX,go-rwx '+APP+'; runuser -u nobody -- test ! -r '+TOOL+'/runner.mjs'],sudo:true,timeoutMs:10000});
-    if(setup.exitCode!==0)return fail('Browser and application OS-user isolation failed');
-    stage='application-start';
-    if(dynamic) await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; cd '+APP+'; NODE="$(command -v node)"; exec runuser -u nobody -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME='+APP+' NODE_ENV=development HOST=127.0.0.1 PORT=3001 "$NODE" src/server.js'],sudo:true,detached:true});
-    else await sandbox.runCommand({cmd:'node',args:[TOOL+'/static.mjs'],sudo:true,detached:true});
-    stage='readiness';
-    const ready=await sandbox.runCommand({cmd:'node',args:['-e','(async()=>{for(let i=0;i<24;i++){try{if((await fetch("'+URL+'",{signal:AbortSignal.timeout(500)})).ok)return;}catch{}await new Promise(r=>setTimeout(r,400));}process.exitCode=1;})()'],timeoutMs:15000});
-    if(ready.exitCode!==0)return fail('Generated application did not start');
+    if(dynamic){
+      stage='os-isolation';
+      const setup=await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; test "$(id -u)" = 0; test "$(runuser -u nobody -- id -u)" != 0; chmod 700 '+TOOL+'; mv /vercel/sandbox/workspace '+APP+'; chown -R nobody '+APP+'; chmod -R u+rwX,go-rwx '+APP+'; runuser -u nobody -- test ! -r '+TOOL+'/runner.mjs'],sudo:true,timeoutMs:10000});
+      if(setup.exitCode!==0)return fail('Browser and application OS-user isolation failed');
+      stage='application-start';
+      const nodePath=await sandbox.runCommand({cmd:'sh',args:['-c','command -v node'],timeoutMs:5000});
+      const node=String(await nodePath.stdout()).trim();
+      if(nodePath.exitCode!==0||!/^\/[A-Za-z0-9_/.+-]+$/.test(node))return fail('Node executable unavailable');
+      await sandbox.runCommand({cmd:'sh',args:['-c','set -eu; cd '+APP+'; exec runuser -u nobody -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME='+APP+' NODE_ENV=development HOST=127.0.0.1 PORT=3001 "$1" src/server.js','sh',node],sudo:true,detached:true});
+      stage='readiness';
+      const ready=await sandbox.runCommand({cmd:'node',args:['-e','(async()=>{for(let i=0;i<24;i++){try{if((await fetch("'+URL+'",{signal:AbortSignal.timeout(500)})).ok)return;}catch{}await new Promise(r=>setTimeout(r,400));}process.exitCode=1;})()'],timeoutMs:15000});
+      if(ready.exitCode!==0)return fail('Generated application did not start');
+    }
     stage='browser-execution';
-    const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs'],timeoutMs:70_000});
+    const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs',dynamic?'dynamic':'static'],timeoutMs:70_000});
     const stdout=String(await result.stdout());
     const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
     if(!marker)return fail('Browser process did not produce verification evidence');
