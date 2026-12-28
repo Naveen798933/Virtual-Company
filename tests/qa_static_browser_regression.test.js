@@ -31,3 +31,12 @@ test('dynamic mode still uses genuine isolated server network requests',async()=
  assert.match(source,/networkPolicy:'deny-all'/);
  assert.match(source,/playwright\.launch/);
 });
+test('browser infrastructure smoke fixed fixture is separate from project release',()=>{
+ assert.match(source,/projectId:'browser-infrastructure-smoke'/);
+ assert.match(source,/scope:'INFRASTRUCTURE_ONLY'/);
+ const server=readFileSync(new URL('../src/server/server.js',import.meta.url),'utf8');
+ const block=server.slice(server.indexOf("browser-smoke$/) && method"),server.indexOf("run-tests$/) && method"));
+ assert.match(block,/requireProjectAccess\(req,res,projectId,Permissions.SANDBOX_RUN\)/);
+ assert.match(block,/browserSmokeNextAt=Date.now\(\)\+120000/);
+ assert.doesNotMatch(block,/updateProject|approve|requestDeployment|writeFileSafely/);
+});
