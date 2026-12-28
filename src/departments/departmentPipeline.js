@@ -6,6 +6,8 @@ import { CodeReviewerAgent } from './quality/src/agents/codeReviewerAgent.js';
 import { SecurityAuditorAgent } from './quality/src/agents/securityAuditorAgent.js';
 import { parseTapSummary } from './quality/src/agents/qaAutomationAgent.js';
 import { buildEvidenceReport } from './quality/src/core/reportBuilder.js';
+import { buildZipBuffer } from './quality/src/core/zipPackager.js';
+import { createHash } from 'node:crypto';
 import { runInVercelSandbox } from '../sandbox/vercelRunner.js';
 import { runIsolatedBrowserGate } from '../qa/isolatedBrowserGate.js';
 import { assertBrowserAssets, normalizeBrowserPlan } from '../qa/generatedAssets.js';
@@ -52,7 +54,7 @@ function addTests(artifacts, reply) {
 
 /** CEO handoff; intentionally does not approve, deploy, enqueue, or modify shared workspace. */
 export async function runDepartmentPipeline({project, reqLock, executivePlan, router, budgetManager, eventBus,
-  department, testAuthor, checkpoint=async()=>{}, nodeRunner=runInVercelSandbox, browserRunner=runIsolatedBrowserGate}) {
+  department, testAuthor, checkpoint=async()=>{}, maxQaRepairs=2, nodeRunner=runInVercelSandbox, browserRunner=runIsolatedBrowserGate}) {
   const projectId=project.id || project.projectId;
   const tenantId=project.tenantId || project.tenant_id || 'tenant-default';
   if(!projectId || !reqLock?.explicitRequirements?.length) throw Error('Project and locked requirements required');
@@ -63,18 +65,19 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     const scope=reqLock.explicitRequirements;
     if(new Set(scope.map(r=>r.id)).size!==scope.length || scope.filter(r=>!isRunnerRequirement(r)).length>5) return {status:'BLOCKED_SCOPE',releaseReady:false,reason:'Department browser evidence supports up to five unique functional requirements'};
     router ||= new FreeRoleRouter();
-    const dev=department || createDevelopmentDepartment({router,budgetManager,eventBus});
+    const dev=department || createDevelopmentDepartment({router,budgetManager,eventBus,checkpoint});
     const constraints=constraintsFromProject(project,reqLock);
     const tasks=tasksFromCeoPlan(executivePlan,reqLock,project,constraints);
     runId=dev.createRun({projectId,tenantId,tasks,constraints});
     emit('DEVELOPMENT','Department development started');
     await checkpoint();
-    const result=await dev.execute(runId);
+    let result=await dev.execute(runId);
     await checkpoint();
     if(result.status!=='COMPLETED') return {status:result.status,runId,development:result,releaseReady:false};
     const requirements=reqLock.explicitRequirements.map(r=>({id:r.id,description:[r.text,r.acceptanceCriteria].flat().filter(Boolean).join(' — '),mandatory:true,targetPaths:isRunnerRequirement(r)?['tests/api.test.js']:[]}));
-    const base=validateAssignment({projectId,projectName:project.name,tenantId,requirements,
+    const currentBase=()=>validateAssignment({projectId,projectName:project.name,tenantId,requirements,
       artifacts:Object.entries(dev.artifacts(runId)).map(([path,content])=>({path,content}))});
+    let base=currentBase();
     assertBrowserAssets(base.artifacts);
     const security=new SecurityAuditorAgent();
     // Never submit detected credentials to the independent test author.
@@ -85,12 +88,17 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     emit('QA_AUTHOR','Independent QA author started');
     const reply=await (testAuthor || createQaTestAuthor({router,budgetManager}))({projectId,requirements,artifacts:base.artifacts});
     await checkpoint();
-    const assignment=validateAssignment({...base,artifacts:addTests(base.artifacts,reply)});
+    const fixedTests=structuredClone(reply);
+    const repairHistory=[];
+    const limit=Math.max(0,Math.min(2,Number.isInteger(maxQaRepairs)?maxQaRepairs:0));
+    // Retest the exact same test sources and browser plan after every developer patch.
+    for(let attempt=0;;attempt++){
+    const assignment=validateAssignment({...base,artifacts:addTests(base.artifacts,fixedTests)});
     const securityAudit=await security.audit(assignment);
     if(!securityAudit.passed) return {status:'REJECTED_SECURITY',runId,securityAudit,releaseReady:false};
     const executor=executorFor(assignment.artifacts);
     const hasUi=assignment.artifacts.some(a=>/\.html$/i.test(a.path));
-    const plan=hasUi ? normalizeBrowserPlan(reply.browserTests,requirements.map(r=>r.id)) : [];
+    const plan=hasUi ? normalizeBrowserPlan(fixedTests.browserTests,requirements.map(r=>r.id)) : [];
     const sandbox={execute:async (_artifacts,args)=>{
       // Only CodeReviewer constructs this command; no direct command from model/user.
       if(args[0]!=='node'||args[1]!=='-e'||args.length!==3) throw Error('Unexpected syntax command');
@@ -100,7 +108,15 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
       return {...r,stdout:valid?r.stdout:'',status:!valid?S.SANDBOX_UNAVAILABLE:r.exitCode===0?S.PASSED:S.FAILED};
     }};
     const codeReview=await new CodeReviewerAgent({sandbox}).review(assignment);
-    if(!codeReview.passed) return {status:'REJECTED_REVIEW',runId,codeReview,securityAudit,releaseReady:false};
+    if(!codeReview.passed){
+      if(codeReview.status===S.SANDBOX_UNAVAILABLE||attempt>=limit||typeof dev.change!=='function') return {status:'REJECTED_REVIEW',runId,codeReview,securityAudit,releaseReady:false,repairHistory};
+      const bug=codeReview.bugs?.find(b=>b.blocking);
+      const owner=bug?.filePath?.startsWith('public/')?'frontend':bug?.filePath?.startsWith('migrations/')?'database':constraints.backend==='none'?'frontend':'backend';
+      if(bug?.filePath?.startsWith('tests/')) return {status:'REJECTED_TEST_AUTHOR',runId,releaseReady:false,repairHistory};
+      result=await repair(owner,'Static code-review defect in '+String(bug?.filePath||'application').slice(0,150));
+      if(result.status!=='COMPLETED')return {status:result.status,runId,releaseReady:false,repairHistory};
+      base=currentBase();continue;
+    }
     await checkpoint();
     emit('ISOLATED_QA','Executing unit and browser gates');
     const output=await nodeRunner({executor,projectId,command:'node --test --test-reporter=tap',timeoutMs:20000,maxOutputBytes:100000});
@@ -115,9 +131,35 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     const browser={status:!hasUi?S.SKIPPED:browserPass?S.PASSED:S.FAILED,isolated:browserPass,browserRuntimeVerified:b?.browserRuntimeVerified===true,browserAvailable:b?.browserRuntimeVerified===true,executedAssertions:b?.evidence?.length||0,passedAssertions:evidence.length,failedAssertions:(b?.evidence?.length||0)-evidence.length,requirementEvidence:browserPass?evidence:[]};
     const qaReport={passed:unitPass&&(!hasUi||browserPass),unit,browser,integration:{status:S.SKIPPED,executed:0,passed:0,failed:0},bugs:[]};
     await checkpoint();
-    const report=buildEvidenceReport({assignment,codeReview,securityAudit,qaReport});
+    const report=buildEvidenceReport({assignment,codeReview,securityAudit,qaReport,repairSummary:{iterationsUsed:repairHistory.length,history:repairHistory}});
+    if(!report.releaseReady && attempt<limit && typeof dev.change==='function' &&
+       ((unit.exitCode!==126 && !output.timedOut && !unitPass) || (unitPass && b?.browserRuntimeVerified===true && !browserPass))){
+      const owner=unitPass||constraints.backend==='none'?'frontend':'backend';
+      const failedCases=plan.filter((t,i)=>!b?.evidence?.[i]?.passed).map(t=>t.requirementId+': '+t.name).join('; ').slice(0,500);
+      result=await repair(owner,unitPass?'Browser assertions failed: '+failedCases:'Isolated Node test suite failed. Preserve independent tests and review implementation.');
+      if(result.status!=='COMPLETED')return {status:result.status,runId,releaseReady:false,repairHistory};
+      base=currentBase();continue;
+    }
     emit('REVIEW_FINISHED',report.decision);
-    return {status:report.decision,runId,releaseReady:report.releaseReady,report,sourceDigest:sourceDigest(executor,projectId),artifacts:assignment.artifacts,development:result,verification:{nodeExitCode:unit.exitCode,browserReport:browserPass?{...b,evidence:b.evidence,passed:true,browserRuntimeVerified:true}:null},requiresPlatformApproval:true};
+    // Never package or accept unverified additional code, including generated Dockerfiles.
+    let releasePackage=null;
+    if(report.releaseReady){
+      const zip=buildZipBuffer(assignment.artifacts,{maxTotalBytes:2000000});
+      releasePackage={zipSha256:createHash('sha256').update(zip.buffer).digest('hex'),zipBytes:zip.buffer.length,includedFiles:zip.includedFiles,excludedFiles:zip.excludedFiles};
+      emit('DEVOPS_PACKAGE','Verified source packaged; authenticated approval is still required.');
+    }
+    return {status:report.decision,runId,releaseReady:report.releaseReady,report,sourceDigest:sourceDigest(executor,projectId),artifacts:assignment.artifacts,development:result,releasePackage,repairHistory,verification:{nodeExitCode:unit.exitCode,browserReport:browserPass?{...b,evidence:b.evidence,passed:true,browserRuntimeVerified:true}:null},requiresPlatformApproval:true};
+    }
+    async function repair(owner,reason){
+      // Never send detected secrets, untrusted stdout, or arbitrary browser exception text to a model.
+      const updated=await security.audit(base);
+      if(!updated.passed)return {status:'REJECTED_SECURITY'};
+      await checkpoint();
+      repairHistory.push({attempt:repairHistory.length+1,owner,reason});
+      emit('REPAIR',owner+' repair '+repairHistory.length+': '+reason);
+      return dev.change(runId,{agent:owner,instruction:'Fix the defect without expanding scope. Preserve locked requirements: '+JSON.stringify(requirements).slice(0,2500),errorLog:reason});
+    }
+
   } catch(error) {
     const paused=['BUDGET_EXHAUSTED','QUOTA_EXHAUSTED','PROVIDERS_UNAVAILABLE','NOT_CONFIGURED'].includes(error.code);
     return {status:paused?'PAUSED':'BLOCKED',runId,releaseReady:false,reason:paused?(error.code||'QUOTA'):'Department pipeline validation or runtime failed'};

@@ -55,3 +55,37 @@ test('secret blocks independent author',async()=>{
   options.testAuthor=async()=>assert.fail('QA author called');
   assert.equal((await runDepartmentPipeline(options)).status,'REJECTED_SECURITY');
 });
+
+test('browser failure routes to frontend, preserves independent tests and retests fixed candidate',async()=>{
+  let calls=0,repairs=0,authors=0;
+  let current={...files};
+  const events=[];
+  const {options}=setup({testAuthor:async()=>{authors++;return reply;},eventBus:{publish:(type,e)=>events.push({type,...e})},
+    browserRunner:async({plan})=>{calls++;return {passed:calls===2,browserRuntimeVerified:true,evidence:plan.map(t=>({requirementId:t.requirementId,name:t.name,steps:t.steps.length,passed:calls===2}))};}});
+  options.department.artifacts=()=>current;
+  options.department.change=async(_,patch)=>{repairs++;assert.equal(patch.agent,'frontend');current={...current,'public/app.js':files['public/app.js']+'\n// targeted fix'};return {status:'COMPLETED'};};
+  const result=await runDepartmentPipeline(options);
+  assert.equal(result.status,'READY_FOR_HUMAN_APPROVAL',JSON.stringify(result));
+  assert.equal(authors,1);assert.equal(repairs,1);assert.equal(calls,2);
+  assert.equal(result.artifacts.find(a=>a.path==='tests/app.test.js').content,reply.files[0].content);
+  assert.ok(result.releasePackage.zipBytes>0);
+  assert.match(result.releasePackage.zipSha256,/^[a-f0-9]{64}$/);
+  assert.ok(events.some(e=>e.phase==='REPAIR'&&e.tenantId==='tenant-default'));
+});
+test('repair cutoff blocks repeated browser failures, does not package or approve',async()=>{
+  let calls=0,repairs=0;
+  const {options}=setup({browserRunner:async({plan})=>{calls++;return {passed:false,browserRuntimeVerified:true,evidence:plan.map(t=>({requirementId:t.requirementId,name:t.name,passed:false}))};}});
+  options.department.change=async()=>{repairs++;return {status:'COMPLETED'};};
+  const result=await runDepartmentPipeline(options);
+  assert.equal(result.releaseReady,false);assert.equal(calls,3);assert.equal(repairs,2);assert.equal(result.releasePackage,null);
+});
+test('unavailable browser never creates repair storm or release package',async()=>{
+  const {options}=setup({browserRunner:async()=>({passed:false,browserRuntimeVerified:false,evidence:[]})});
+  options.department.change=async()=>assert.fail('Infrastructure failure should not trigger repairs');
+  const r=await runDepartmentPipeline(options);assert.equal(r.releaseReady,false);assert.equal(r.releasePackage,null);
+});
+test('quota pause during developer repair stops without deployment',async()=>{
+  const {options}=setup({browserRunner:async()=>({passed:false,browserRuntimeVerified:true,evidence:[]})});
+  options.department.change=async()=>({status:'PAUSED'});
+  const r=await runDepartmentPipeline(options);assert.equal(r.status,'PAUSED');assert.equal(r.releaseReady,false);
+});

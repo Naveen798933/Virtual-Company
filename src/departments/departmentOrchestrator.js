@@ -43,6 +43,8 @@ export async function executeDepartmentBuild({orchestrator:o, project, tenantId,
   diagnostics.departmentDecision=candidate.status;
   diagnostics.departmentRunId=candidate.runId || null;
   diagnostics.departmentReport=candidate.report || null;
+  diagnostics.departmentRepairHistory=candidate.repairHistory || [];
+  diagnostics.departmentReleasePackage=candidate.releasePackage || null;
   if(candidate.status==='PAUSED') return blocked('Free provider or project quota unavailable; no deployment requested.','FAILED');
   if(candidate.releaseReady!==true || candidate.status!=='READY_FOR_HUMAN_APPROVAL' || candidate.requiresPlatformApproval!==true)
     return blocked('Independent department gates not satisfied: '+candidate.status);
@@ -66,7 +68,9 @@ export async function executeDepartmentBuild({orchestrator:o, project, tenantId,
   if(candidatePaths(o.sandbox,projectId).length) return blocked('Workspace changed before candidate write.');
   await check();
   for(const a of artifacts)o.sandbox.writeFileSafely(projectId,a.path,a.content);
-  const matches=()=>JSON.stringify(candidatePaths(o.sandbox,projectId))===JSON.stringify([...names].sort())&&
+  const metadata=new Map();
+  const matches=()=>JSON.stringify(candidatePaths(o.sandbox,projectId))===JSON.stringify([...names,...metadata.keys()].sort())&&
+    [...metadata].every(([p,c])=>sha(o.sandbox.readFileSafely(projectId,p))===sha(c))&&
     artifacts.every(a=>sha(o.sandbox.readFileSafely(projectId,a.path))===a.sha256)&&
     sourceDigest(o.sandbox,projectId)===candidate.sourceDigest;
   if(!matches())return blocked('Verified source digest or file manifest changed.');
@@ -86,15 +90,18 @@ export async function executeDepartmentBuild({orchestrator:o, project, tenantId,
   }
   diagnostics.requirementVerificationResults=tracker.generateReport().requirements;
   publish('coverage.updated',tracker.generateReport());
+  metadata.set('reports/requirement-coverage.json',JSON.stringify(tracker.generateReport(),null,2));
+  metadata.set('reports/pipeline-diagnostics.json',JSON.stringify(diagnostics,null,2));
+  for(const [p,c] of metadata) o.sandbox.writeFileSafely(projectId,p,c);
   await check();
   dag.markRunning('STAGE_DEPLOY_REQUEST');
   const artifactVerification=await persist({storage:o.storage,sandbox:o.sandbox,projectId,tenantId,jobId,eventBus:o.eventBus,
-    filePaths:[...names],requiredFiles:['package.json','public/index.html']});
+    filePaths:[...names,...metadata.keys()],requiredFiles:['package.json','public/index.html']});
   await check();
-  if(artifactVerification?.verified!==true || !artifactVerification.files || ![...names].every(n=>artifactVerification.files.includes(n)) || !matches())
+  if(artifactVerification?.verified!==true || !artifactVerification.files || ![...names,...metadata.keys()].every(n=>artifactVerification.files.includes(n)) || !matches())
     return blocked('Artifact persistence or final source integrity gate failed.');
   diagnostics.artifactVerification=artifactVerification;
-  const commit=git.commit({message:'[DEVOPS] Independent department release candidate',author:'Devon Kross',agentRole:'DEVOPS',files:[...names]});
+  const commit=git.commit({message:'[DEVOPS] Independent department release candidate',author:'Devon Kross',agentRole:'DEVOPS',files:[...names,...metadata.keys()]});
   publish('git.commit',{hash:commit.hash});
   await check();
   if(!matches())return blocked('Source changed before human approval request.');

@@ -90,6 +90,8 @@ export class Orchestrator {
     this.eventBus = options.eventBus || new EventBus(this.storage);
     // Only trusted server configuration may turn on the experimental department path.
     this.departmentMode = options.departmentMode ?? (process.env.SYNAPSE_DEPARTMENT_MODE === 'true');
+    this.departmentCanaryTitle = process.env.SYNAPSE_DEPARTMENT_CANARY_TITLE || '';
+    this.departmentCanaryTenant = process.env.SYNAPSE_DEPARTMENT_CANARY_TENANT || '';
     this.departmentPipeline = options.departmentPipeline || runDepartmentPipeline;
     this.departmentRouter = options.departmentRouter || null;
     this.ceo = options.ceo || new CEOAgent({ llm: this.llm, budgetManager: this.budgetManager, eventBus: this.eventBus });
@@ -648,7 +650,8 @@ export class Orchestrator {
       throw new Error(`Tenant ownership mismatch for project ${projectId}: expected ${project.tenant_id}, got ${options.tenantId}`);
     }
     const jobId = options.jobId || null;
-    if (this.departmentMode && (this.sandbox.listFiles(projectId).some(p=>!p.startsWith('.git-meta/')) ||
+    const departmentMode=this.departmentMode || Boolean(this.departmentCanaryTitle && this.departmentCanaryTenant && project.name===this.departmentCanaryTitle && tenantId===this.departmentCanaryTenant);
+    if (departmentMode && (this.sandbox.listFiles(projectId).some(p=>!p.startsWith('.git-meta/')) ||
       (await this.storage.listApprovals(projectId,'PENDING',tenantId)).length || (await this.storage.listArtifacts(projectId,tenantId)).length)) {
       return {projectId,tenantId,status:'FAILED',testPassed:false,testsPassed:false,approval:null,diagnostics:{departmentDecision:'Department mode requires a fresh project; existing workspace, tasks and approvals preserved.'}};
     }
@@ -689,7 +692,7 @@ export class Orchestrator {
       };
       this.pipelineDiagnostics[projectId] = diagnosticRecord;
 
-      const reqLock = this.departmentMode
+      const reqLock = departmentMode
         ? RequirementParser.parse(fullPrompt,{projectId,strictScope:true})
         : await RequirementParser.parseWithLLM(fullPrompt, this.llm, { projectId });
       diagnosticRecord.domain = reqLock.domain;
@@ -706,10 +709,10 @@ export class Orchestrator {
       // CEO uses the immutable requirements to assign tasks before generation.
       const teamRoles = this.synthesizer.selectTeam(reqLock.domain, fullPrompt);
       await this._checkControl(projectId);
-      const departmentRouter=this.departmentMode?(this.departmentRouter||new FreeRoleRouter()):null;
+      const departmentRouter=departmentMode?(this.departmentRouter||new FreeRoleRouter()):null;
       // The optional route uses only OpenRouter free; deterministic requirement locking avoids extra costs.
       let planner=this.ceo;
-      if(this.departmentMode){
+      if(departmentMode){
         try{planner=new CEOAgent({llm:FreeGateway.fromRouter(departmentRouter),budgetManager:this.budgetManager,eventBus:this.eventBus});}
         catch{planner=new CEOAgent({eventBus:this.eventBus});}
       }
@@ -726,7 +729,7 @@ export class Orchestrator {
         projectId, tenantId, team: teamRoles, domain: reqLock.domain, title: project.name,
         message: 'Executive coordinator assigned project tasks.'
       });
-      if(this.departmentMode) return await executeDepartmentBuild({orchestrator:this,project,tenantId,jobId,reqLock,executivePlan,tasks,tracker,dag,git,diagnostics:diagnosticRecord,options,router:departmentRouter,pipeline:this.departmentPipeline});
+      if(departmentMode) return await executeDepartmentBuild({orchestrator:this,project,tenantId,jobId,reqLock,executivePlan,tasks,tracker,dag,git,diagnostics:diagnosticRecord,options,router:departmentRouter,pipeline:this.departmentPipeline});
       const prioritizedLock = this.ceo.prioritize(reqLock, executivePlan);
       const synthesized = await this.synthesizer.synthesizeProject(project.name, project.description, options.appType, prioritizedLock, this.llm);
       diagnosticRecord.domain = synthesized.domain;

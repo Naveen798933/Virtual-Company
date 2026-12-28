@@ -95,12 +95,12 @@ export class DeploymentManager {
    * Enforce tenant daily deployment quota
    */
   async checkTenantQuota(tenantId) {
-    const tenant = this.storage.getTenantById ? this.storage.getTenantById(tenantId) : (this.storage.getTenant ? this.storage.getTenant(tenantId) : null);
-    const plan = (tenant?.plan || 'pro').toLowerCase();
-    const quota = PLAN_DEPLOYMENT_QUOTAS[plan] || PLAN_DEPLOYMENT_QUOTAS.pro;
+    const tenant = await (this.storage.getTenantById ? this.storage.getTenantById(tenantId) : (this.storage.getTenant ? this.storage.getTenant(tenantId) : null));
+    const plan = (tenant?.plan || 'free').toLowerCase();
+    const quota = PLAN_DEPLOYMENT_QUOTAS[plan] || PLAN_DEPLOYMENT_QUOTAS.free;
 
     // Count deployments created by tenant in the last 24 hours
-    const deployments = this.storage.listDeployments ? this.storage.listDeployments(null, tenantId) : [];
+    const deployments = this.storage.listDeployments ? await this.storage.listDeployments(null, tenantId) : [];
     const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
     const recentCount = deployments.filter(d => new Date(d.created_at).getTime() > oneDayAgo).length;
 

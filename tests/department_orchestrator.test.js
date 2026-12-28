@@ -57,3 +57,13 @@ test('tampered candidate source digest cannot request production approval',async
   const result=await o.buildProjectAutonomous(id);
   assert.equal(result.status,'TESTS_FAILED');assert.equal((await storage.listApprovals(id,'PENDING')).length,0);
 });
+test('tenant-scoped canary selects only matching fresh title and account',async t=>{
+  let called=false;
+  const {o,storage,id}=await setup(t,async()=>{called=true;return {status:'PAUSED',releaseReady:false};});
+  o.departmentMode=false;
+  o.departmentCanaryTitle='Notes';
+  o.departmentCanaryTenant='tenant-default';
+  const result=await o.buildProjectAutonomous(id);
+  assert.equal(called,true);assert.equal(result.status,'FAILED');
+  assert.equal((await storage.listApprovals(id,'PENDING')).length,0);
+});

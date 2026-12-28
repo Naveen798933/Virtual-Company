@@ -4,8 +4,8 @@ import { FreeGateway } from './llm/freeGateway.js';
 import { platformHooks } from './adapters/platformAdapters.js';
 
 /** Builds a department on the platform's existing free-provider router. */
-export function createDevelopmentDepartment({ router = new FreeRoleRouter(), eventBus, budgetManager, store, allowGeminiFreeTier = false, ...options } = {}) {
-  return new DevelopmentDepartment({ gateway: FreeGateway.fromRouter(router, { allowGeminiFreeTier }), hooks: platformHooks({ eventBus, budgetManager }), store, ...options });
+export function createDevelopmentDepartment({ router = new FreeRoleRouter(), eventBus, budgetManager, store, checkpoint, allowGeminiFreeTier = false, ...options } = {}) {
+  return new DevelopmentDepartment({ gateway: FreeGateway.fromRouter(router, { allowGeminiFreeTier }), hooks: platformHooks({ eventBus, budgetManager, checkpoint }), store, ...options });
 }
 export { DevelopmentDepartment, PIPELINE } from './department.js';
 export { FreeGateway } from './llm/freeGateway.js';
