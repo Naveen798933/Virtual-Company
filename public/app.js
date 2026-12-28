@@ -3716,6 +3716,21 @@
     }
   });
 
+  // This fixed fixture checks only the browser infrastructure, never a project release.
+  document.getElementById('btn-browser-smoke')?.addEventListener('click',async()=>{
+    if(!state.activeProject||state.mode!=='live')return;
+    const btn=document.getElementById('btn-browser-smoke');
+    const status=document.getElementById('browser-smoke-status');
+    btn.disabled=true;status.textContent='Checking isolated Chromium runtime (fixed fixture only)...';
+    try{
+      const response=await fetch('/api/projects/'+encodeURIComponent(state.activeProject.id)+'/browser-smoke',{method:'POST'});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||'Runtime check unavailable');
+      status.textContent=result.passed?'Browser runtime check passed. Project QA is unchanged.':'Browser runtime check blocked: '+(result.failureCode||'UNKNOWN')+'. Project QA is unchanged.';
+    }catch(error){status.textContent='Browser runtime check unavailable: '+error.message;}
+    finally{btn.disabled=false;}
+  });
+
   // Office Command Input bar
   document.getElementById('btn-office-command-send')?.addEventListener('click', () => {
     handleOfficeCommand();
