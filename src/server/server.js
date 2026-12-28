@@ -446,6 +446,12 @@ export class VirtualHouseServer {
 
     if (method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
+    const qaRunnerMatch=pathname.match(/^\/api\/qa-runner\/([a-f0-9]{64})$/);
+    if(qaRunnerMatch&&['GET','POST'].includes(method)){
+      const {handleGitHubBrowserRequest}=await import('../qa/githubBrowserGate.js');
+      return handleGitHubBrowserRequest(req,res,qaRunnerMatch[1]);
+    }
+
     // Authenticate caller (attaches req.user or null)
     this.authMiddleware.authenticate(req);
     if (!req.user && !this.authEnabled) {
@@ -1699,7 +1705,8 @@ export class VirtualHouseServer {
         if(Date.now()<browserSmokeNextAt){res.writeHead(429,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Browser infrastructure check cooldown active'}));return;}
         browserSmokeNextAt=Date.now()+120000;
         const {runBrowserInfrastructureSmoke}=await import('../qa/isolatedBrowserGate.js');
-        const result=await runBrowserInfrastructureSmoke();
+        const {runPreferredBrowserGate}=await import('../qa/githubBrowserGate.js');
+        const result=await runBrowserInfrastructureSmoke({runner:runPreferredBrowserGate});
         res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
         res.end(JSON.stringify(result));return;
       }
