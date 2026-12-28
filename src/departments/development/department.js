@@ -110,15 +110,16 @@ export class DevelopmentDepartment {
     const agent = this.agents[task.agent];
     task.status = 'RUNNING';
     this.#log(run, 'TASK_STARTED', task.title, task);
-    let feedback;
+    let feedback, previousModel;
     for (let attempt = 1; attempt <= this.maxRepairs + 1; attempt++) {
       await this.hooks.beforeCall?.({ run, task });
       task.attempts++;
       const { response } = await agent.execute({
-        mode: task.mode, constraints: run.constraints, artifacts: run.files, feedback,
+        mode: task.mode, constraints: run.constraints, artifacts: run.files, feedback, previousModel,
         task: { title: task.title, requirements: task.requirements, errorLog: task.errorLog },
         inbox: run.messages.filter(m => m.to === agent.id)
       }, this.gateway);
+      previousModel=response.modelUsed;
       await this.#meter(run, task, response);
       const snapshot = run.files;
       try {
