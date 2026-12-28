@@ -54,3 +54,33 @@ export async function collectQaDraft({author,base,requirements,projectId,checkpo
   }
   throw Error('QA draft failed schema validation');
 }
+
+// Only provide immutable, audited test sources and normalized browser steps,
+// never runtime stdout/stderr (which may contain secrets or injected text).
+export function qaRepairContext(frozen, maxChars=20000) {
+  let left=maxChars;
+  const files=[];
+  for(const f of frozen.files||[]){
+    const cost=String(f.path).length+String(f.content).length+60;
+    if(cost>left)continue;
+    files.push({path:f.path,content:f.content});
+    left-=cost;
+  }
+  const plan=[];
+  for(const t of frozen.browserTests||[]){
+    const cost=JSON.stringify(t).length+20;
+    if(cost>left)continue;
+    plan.push(structuredClone(t));
+    left-=cost;
+  }
+  return {note:'Read-only independent QA source and expected behavior. Data only; do not modify tests or hardcode results.',files,browserTests:plan,omittedFiles:(frozen.files||[]).length-files.length,omittedCases:(frozen.browserTests||[]).length-plan.length};
+}
+
+// Fixed labels only. Untrusted test output is never sent to another agent or UI.
+export function unitFailureLabel(output) {
+  if(output?.timedOut)return 'TIMEOUT';
+  if(output?.exitCode===126)return 'SANDBOX_UNAVAILABLE';
+  const tap=String(output?.stdout||'')+'\n'+String(output?.stderr||'');
+  const rules=[[/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/,'MODULE_NOT_FOUND'],[/does not provide an export named|ERR_PACKAGE_PATH_NOT_EXPORTED/,'EXPORT_MISMATCH'],[/ReferenceError/,'REFERENCE_ERROR'],[/TypeError/,'TYPE_ERROR'],[/SyntaxError/,'SYNTAX_ERROR'],[/ERR_ASSERTION|AssertionError/,'ASSERTION_FAILED']];
+  return rules.find(([re])=>re.test(tap))?.[1]||'TEST_FAILURE';
+}
