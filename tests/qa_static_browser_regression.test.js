@@ -58,3 +58,10 @@ test('toolchain uses explicit shell directory and fails closed before generated 
    assert.ok(!JSON.stringify(result).includes('private details'));
  }
 });
+test('runner is written and launched from the verified package directory',()=>{
+ const segment=source.slice(source.indexOf("    stage='runner-files';"),source.indexOf("    const stdout="));
+ assert.match(segment,/writeFileSync\(dir\+'\/runner\.mjs',process\.argv\[2\]\)/);
+ assert.match(segment,/test -s "\$1\/runner\.mjs"/);
+ assert.match(segment,/cd "\$1" && exec node \.\/runner\.mjs "\$2"/);
+ assert.ok(!segment.includes("path:'qa-toolchain/runner.mjs'"));
+});
