@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { runInVercelSandbox } from '../sandbox/vercelRunner.js';
 import { runIsolatedBrowserGate } from '../qa/isolatedBrowserGate.js';
 import { assertBrowserAssets, normalizeBrowserPlan } from '../qa/generatedAssets.js';
-import { addTests, qaFormatReason, collectQaDraft } from './qaDraft.js';
+import { addTests, qaFormatReason, collectQaDraft, qaRepairContext, unitFailureLabel } from './qaDraft.js';
 
 const executorFor = artifacts => {
   const map = new Map(artifacts.map(a => [a.path,a.content]));
@@ -113,7 +113,8 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     const counts=parseTapSummary(output.stdout);
     const unitPass=output.exitCode===0&&!output.timedOut&&counts.executed>0&&counts.failed===0&&counts.passed===counts.executed;
     const unit={...counts,exitCode:output.exitCode,isolated:output.exitCode!==126,backendUsed:'VERCEL_ISOLATED',status:output.exitCode===126?S.SANDBOX_UNAVAILABLE:unitPass?S.PASSED:S.FAILED,requirementEvidence:unitPass&&assignment.artifacts.some(a=>a.path==='tests/api.test.js')?reqLock.explicitRequirements.filter(isRunnerRequirement).map(r=>({requirementId:r.id,passed:true})):[]};
-    emit('UNIT_RESULT',`${unit.status}: ${counts.passed}/${counts.executed} passed${output.timedOut?' (timeout)':''}`);
+    const unitFailure=unitPass?null:unitFailureLabel(output);
+    emit('UNIT_RESULT',`${unit.status}: ${counts.passed}/${counts.executed} passed${unitFailure?' ('+unitFailure+')':''}`);
     // Generic TAP counts do not attest individual requirements.
     await checkpoint();
     const b=hasUi&&unitPass ? await browserRunner({executor,projectId,plan}) : null;
@@ -130,7 +131,7 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
        ((unit.exitCode!==126 && !output.timedOut && !unitPass) || (unitPass && b?.browserRuntimeVerified===true && !browserPass))){
       const owner=unitPass||constraints.backend==='none'?'frontend':'backend';
       const failedCases=plan.filter((t,i)=>!b?.evidence?.[i]?.passed).map(t=>t.requirementId+': '+t.name).join('; ').slice(0,500);
-      result=await repair(owner,unitPass?'Browser assertions failed: '+failedCases:'Isolated Node test suite failed. Preserve independent tests and review implementation.');
+      result=await repair(owner,unitPass?'Browser assertions failed: '+failedCases:'Isolated Node test suite failed ('+unitFailure+'). Preserve independent tests and review implementation.');
       if(result.status!=='COMPLETED')return {status:result.status,runId,releaseReady:false,repairHistory};
       base=currentBase();continue;
     }
@@ -146,12 +147,12 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     }
     async function repair(owner,reason){
       // Never send detected secrets, untrusted stdout, or arbitrary browser exception text to a model.
-      const updated=await security.audit(base);
+      const updated=await security.audit(validateAssignment({...base,artifacts:addTests(base.artifacts,fixedTests)}));
       if(!updated.passed)return {status:'REJECTED_SECURITY'};
       await checkpoint();
       repairHistory.push({attempt:repairHistory.length+1,owner,reason});
       emit('REPAIR',owner+' repair '+repairHistory.length+': '+reason);
-      return dev.change(runId,{agent:owner,instruction:'Fix the defect without expanding scope. Preserve locked requirements: '+JSON.stringify(requirements).slice(0,2500),errorLog:reason});
+      return dev.change(runId,{agent:owner,instruction:'Fix the defect without expanding scope. Preserve locked requirements: '+JSON.stringify(requirements).slice(0,2500),errorLog:reason,readOnlyQa:qaRepairContext(fixedTests)});
     }
 
   } catch(error) {
