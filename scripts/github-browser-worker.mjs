@@ -20,10 +20,11 @@ try {
   let clean=true;
   const issue=code=>{clean=false;if(!result.diagnostics.includes(code))result.diagnostics.push(code);};
   for(const width of [1280,390]){
+    let reloading=false,closing=false;
     const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',acceptDownloads:false});
     await context.route('**/*',async route=>{
       const u=new URL(route.request().url());
-      if(u.origin!==origin)return route.abort();
+      if(u.origin!==origin){issue('OUTSIDE_ORIGIN');return route.abort();}
       if(dynamic)return route.continue();
       if(!['GET','HEAD'].includes(route.request().method()))return route.abort();
       let key;
@@ -35,7 +36,12 @@ try {
     page.setDefaultTimeout(3000);
     page.on('pageerror',()=>issue('PAGE_ERROR'));
     page.on('console',m=>{if(m.type()==='error'&&!m.location().url?.endsWith('/favicon.ico'))issue('CONSOLE_ERROR')});
-    page.on('requestfailed',r=>{if(!r.url().endsWith('/favicon.ico'))issue('REQUEST_FAILED')});
+    page.on('requestfailed',r=>{
+      if(r.url().endsWith('/favicon.ico'))return;
+      const error=r.failure()?.errorText;
+      if((reloading||closing)&&error==='net::ERR_ABORTED')return;
+      issue('REQUEST_FAILED');
+    });
     page.on('response',r=>{if(r.status()>=400&&['document','script','stylesheet','image','font'].includes(r.request().resourceType())&&!r.url().endsWith('/favicon.ico'))issue('ASSET_HTTP_ERROR')});
     const nav=await page.goto(origin,{waitUntil:'load',timeout:10000});
     if(!nav?.ok())issue('NAVIGATION');
@@ -50,7 +56,7 @@ try {
               case 'fill':await l.fill(s.value);break;
               case 'click':await l.click();break;
               case 'check':await l.check();break;
-              case 'reload':await page.reload({waitUntil:'load'});break;
+              case 'reload':reloading=true;try{await page.reload({waitUntil:'load'});}finally{reloading=false;}break;
               case 'assertVisible':await l.waitFor({state:'visible'});break;
               case 'assertText':await page.waitForFunction(({selector,value})=>[...document.querySelectorAll(selector)].some(e=>e.getClientRects().length&&e.innerText.includes(value)),s,{timeout:3000});break;
               case 'assertCount':await page.waitForFunction(({selector,value})=>document.querySelectorAll(selector).length===value,s,{timeout:3000});break;
@@ -63,7 +69,10 @@ try {
         result.cases.push(passed);
       }
     }
-    await context.close();
+    // Let pending page requests settle, then distinguish intentional teardown
+    // cancellation from a real failed application request.
+    await page.waitForLoadState('networkidle',{timeout:3000}).catch(()=>{});
+    closing=true;await context.close();
   }
   result.passed=clean&&result.cases.length===payload.plan.length&&result.cases.every(Boolean);
 } catch {if(!result.failureCode)result.failureCode=result.browserRuntimeVerified?'BROWSER_EXECUTION':'GITHUB_BROWSER_LAUNCH';} finally {if(browser)await browser.close().catch(()=>{});}
