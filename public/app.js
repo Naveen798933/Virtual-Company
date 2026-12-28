@@ -2081,6 +2081,8 @@
     // Update Project Titles & Framework
     const projNameEl = document.getElementById('build-project-name');
     if (projNameEl) projNameEl.textContent = state.activeProject.name || 'Application Workspace';
+    const canaryRecovery=document.getElementById('btn-note-canary-recovery');
+    if(canaryRecovery)canaryRecovery.hidden=state.activeProject.name!=='Add a note to a list - Final Release Canary';
 
     // Fetch Preview Session / Framework Status
     try {
@@ -3728,6 +3730,19 @@
       if(!response.ok)throw Error(result.error||'Runtime check unavailable');
       status.textContent=result.passed?'Browser runtime check passed. Project QA is unchanged.':'Browser runtime check blocked: '+(result.failureCode||'UNKNOWN')+'. Project QA is unchanged.';
     }catch(error){status.textContent='Browser runtime check unavailable: '+error.message;}
+    finally{btn.disabled=false;}
+  });
+
+  document.getElementById('btn-note-canary-recovery')?.addEventListener('click',async()=>{
+    if(!state.activeProject||state.mode!=='live'||state.activeProject.name!=='Add a note to a list - Final Release Canary')return;
+    const btn=document.getElementById('btn-note-canary-recovery');
+    const status=document.getElementById('browser-smoke-status');
+    btn.disabled=true;status.textContent='Verifying retained canary source and independently authored tests; no regeneration...';
+    try{
+      const res=await fetch('/api/projects/'+encodeURIComponent(state.activeProject.id)+'/recover-note-canary',{method:'POST'});
+      const data=await res.json();
+      status.textContent=data.passed?'Canary passed: '+data.nodeTests+' Node tests, '+data.browserCases+' browser cases. Human approval pending.':'Canary recovery blocked: '+(data.reason||'Verification unavailable');
+    }catch{status.textContent='Canary recovery unavailable';}
     finally{btn.disabled=false;}
   });
 
