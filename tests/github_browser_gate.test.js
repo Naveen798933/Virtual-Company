@@ -45,3 +45,21 @@ test('OIDC validates RSA signature, exact workflow and job-specific audience',as
  assert.equal(await verifyRunnerToken(token(claim),'c'.repeat(64),opts),null);
  assert.equal(await verifyRunnerToken(token(claim).split('.').slice(0,2).join('.')+'.AAAA',id,opts),null);
 });
+test('dynamic jobs include only allowed app files and reject external dependencies',async()=>{
+ const files={'public/index.html':'<p>hello</p>','src/server/index.js':'export {};','src/model.js':'export {};','package.json':'{"type":"module"}','.env':'secret','tests/api.test.js':'test','src/../secret':'secret'};
+ const dynamic={listFiles:()=>Object.keys(files),readFileSafely:(_,p)=>files[p]};
+ let callback;
+ const res=await runGitHubBrowserGate({executor:dynamic,projectId:'p',plan,env:{GITHUB_TOKEN:'test'},timeoutMs:2000,fetchImpl:async(_,o)=>{
+   const id=JSON.parse(o.body).client_payload.job_id;
+   callback=(async()=>{
+     const get=await request(id,'GET','valid');
+     assert.equal(get.body.entry,'src/server/index.js');
+     assert.deepEqual(get.body.assets.map(a=>a.path),['public/index.html','src/server/index.js','src/model.js','package.json']);
+     await request(id,'POST','valid',{passed:true,browserRuntimeVerified:true,cases:[true]});
+   })();
+   return {ok:true};
+ }});
+ await callback;assert.equal(res.passed,true);
+ files['package.json']='{"dependencies":{"express":"*"}}';
+ assert.equal((await runGitHubBrowserGate({executor:dynamic,projectId:'p',plan,env:{GITHUB_TOKEN:'test'}})).failureCode,'GITHUB_DEPENDENCIES_UNSUPPORTED');
+});
