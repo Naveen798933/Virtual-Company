@@ -25,15 +25,24 @@ export async function verifyRunnerToken(token,id,{fetchImpl=fetch,now=Date.now()
 export function validatedBrowserResult(raw,plan){
  if(!raw||typeof raw.browserRuntimeVerified!=='boolean'||typeof raw.passed!=='boolean'||!Array.isArray(raw.cases)||raw.cases.length>plan.length||raw.cases.some(v=>typeof v!=='boolean'))return fail('GITHUB_INVALID_EVIDENCE');
  const passed=raw.browserRuntimeVerified&&raw.passed&&raw.cases.length===plan.length&&plan.length>0&&raw.cases.every(Boolean);
- return {passed,browserRuntimeVerified:raw.browserRuntimeVerified,evidence:raw.cases.map((passed,i)=>({requirementId:plan[i].requirementId,name:plan[i].name,steps:plan[i].steps.length,passed})),deliveryMode:'GITHUB_OFFLINE_CHROMIUM',failureCode:passed?null:raw.browserRuntimeVerified?'BROWSER_ASSERTIONS':'GITHUB_BROWSER_LAUNCH',failures:passed?[]:['Offline browser did not verify every assertion']};
+ return {passed,browserRuntimeVerified:raw.browserRuntimeVerified,evidence:raw.cases.map((passed,i)=>({requirementId:plan[i].requirementId,name:plan[i].name,steps:plan[i].steps.length,passed})),deliveryMode:'GITHUB_OFFLINE_CHROMIUM',failureCode:passed?null:raw.failureCode==='APPLICATION_START'?'APPLICATION_START':raw.browserRuntimeVerified?'BROWSER_ASSERTIONS':'GITHUB_BROWSER_LAUNCH',failures:passed?[]:['Offline browser did not verify every assertion']};
 }
 export async function runGitHubBrowserGate({executor,projectId,plan,env=process.env,fetchImpl=fetch,timeoutMs=240000}){
  if(!env.GITHUB_TOKEN)return fail('GITHUB_QA_NOT_CONFIGURED');
  if(!plan?.length)return fail('NO_PLAN');
  if(jobs.size)return fail('CAPACITY');
  const files=executor.listFiles(projectId);
- if(files.includes('src/server.js'))return fail('GITHUB_STATIC_ONLY');
- const names=files.filter(name=>typeof name==='string'&&name.startsWith('public/')&&name.split('/').every(p=>p&&p!=='.'&&p!=='..'&&!p.startsWith('.')&&!p.includes('\\')&&!['node_modules','reports','logs'].includes(p)));
+ const safePath=name=>typeof name==='string'&&name.split('/').every(p=>p&&p!=='.'&&p!=='..'&&!p.startsWith('.')&&!p.includes('\\')&&!['node_modules','reports','logs'].includes(p));
+ const entries=['src/server.js','src/server/index.js'].filter(name=>files.includes(name));
+ if(entries.length>1)return fail('GITHUB_BACKEND_ENTRY');
+ const entry=entries[0]||null;
+ if(!entry&&files.some(name=>typeof name==='string'&&name.startsWith('src/server/')))return fail('GITHUB_BACKEND_ENTRY');
+ if(entry&&files.includes('package.json')){
+   try{const manifest=JSON.parse(String(executor.readFileSafely(projectId,'package.json')));
+     if(['dependencies','devDependencies','optionalDependencies','peerDependencies'].some(k=>Object.keys(manifest[k]||{}).length))return fail('GITHUB_DEPENDENCIES_UNSUPPORTED');
+   }catch{return fail('GITHUB_BACKEND_ENTRY');}
+ }
+ const names=files.filter(name=>safePath(name)&&(name.startsWith('public/')||(entry&&(name.startsWith('src/')||name.startsWith('db/')||name==='package.json'))));
  if(names.length>250)return fail('GITHUB_PAYLOAD_LIMIT');
  const assets=[];let size=0;
  for(const path of names){
@@ -42,7 +51,7 @@ export async function runGitHubBrowserGate({executor,projectId,plan,env=process.
    assets.push({path,content:bytes.toString('base64')});
  }
  if(!assets.some(a=>a.path==='public/index.html'))return fail('UPLOAD');
- const payload=JSON.stringify({assets,plan});
+ const payload=JSON.stringify({assets,plan,entry});
  if(Buffer.byteLength(payload)>2_000_000)return fail('GITHUB_PAYLOAD_LIMIT');
  const id=randomBytes(32).toString('hex');
  let resolve;
@@ -80,9 +89,5 @@ export async function handleGitHubBrowserRequest(req,res,id,{verifyToken=verifyR
  return end(403,{error:'Unauthorized runner'});
 }
 export async function runPreferredBrowserGate(args){
- if(args.executor.listFiles(args.projectId).includes('src/server.js')){
-   const {runIsolatedBrowserGate}=await import('./isolatedBrowserGate.js');
-   return runIsolatedBrowserGate(args);
- }
  return runGitHubBrowserGate(args);
 }
