@@ -9,7 +9,7 @@ import { buildEvidenceReport } from './quality/src/core/reportBuilder.js';
 import { buildZipBuffer } from './quality/src/core/zipPackager.js';
 import { createHash } from 'node:crypto';
 import { runInVercelSandbox } from '../sandbox/vercelRunner.js';
-import { runIsolatedBrowserGate } from '../qa/isolatedBrowserGate.js';
+import { runPreferredBrowserGate } from '../qa/githubBrowserGate.js';
 import { assertBrowserAssets, normalizeBrowserPlan } from '../qa/generatedAssets.js';
 import { addTests, qaFormatReason, collectQaDraft, qaRepairContext, unitFailureLabel } from './qaDraft.js';
 
@@ -42,7 +42,7 @@ export function createQaTestAuthor({router, budgetManager} = {}) {
 
 /** CEO handoff; intentionally does not approve, deploy, enqueue, or modify shared workspace. */
 export async function runDepartmentPipeline({project, reqLock, executivePlan, router, budgetManager, eventBus,
-  department, testAuthor, checkpoint=async()=>{}, maxQaRepairs=2, nodeRunner=runInVercelSandbox, browserRunner=runIsolatedBrowserGate}) {
+  department, testAuthor, checkpoint=async()=>{}, maxQaRepairs=2, nodeRunner=runInVercelSandbox, browserRunner=runPreferredBrowserGate}) {
   const projectId=project.id || project.projectId;
   const tenantId=project.tenantId || project.tenant_id || 'tenant-default';
   if(!projectId || !reqLock?.explicitRequirements?.length) throw Error('Project and locked requirements required');
@@ -121,7 +121,7 @@ export async function runDepartmentPipeline({project, reqLock, executivePlan, ro
     const evidence=plan.filter((t,i)=>b?.evidence?.[i]?.passed===true&&b.evidence[i].requirementId===t.requirementId&&b.evidence[i].name===t.name&&b.evidence[i].steps===t.steps.length).map(t=>({requirementId:t.requirementId,passed:true}));
     const browserPass=Boolean(b?.passed===true&&b.browserRuntimeVerified===true&&evidence.length===plan.length&&plan.length);
     const browser={status:!hasUi?S.SKIPPED:browserPass?S.PASSED:S.FAILED,isolated:browserPass,browserRuntimeVerified:b?.browserRuntimeVerified===true,browserAvailable:b?.browserRuntimeVerified===true,executedAssertions:b?.evidence?.length||0,passedAssertions:evidence.length,failedAssertions:(b?.evidence?.length||0)-evidence.length,requirementEvidence:browserPass?evidence:[]};
-    const allowedBrowserFailures=new Set(['NO_PLAN','CAPACITY','CREATE','BROWSER_TOOLCHAIN','TOOLCHAIN_DIRECTORY','TOOLCHAIN_MANIFEST','TOOLCHAIN_INSTALL','TOOLCHAIN_VERSION','TOOLCHAIN_NETWORK','TOOLCHAIN_PERMISSION','TOOLCHAIN_STORAGE','TOOLCHAIN_FILES','RUNNER_FILES','DENY_EGRESS','UPLOAD','OS_ISOLATION','APPLICATION_START','READINESS','BROWSER_EXECUTION','BROWSER_LAUNCH','BROWSER_ASSERTIONS','BROWSER_IMPORT','PLAYWRIGHT_IMPORT','CHROMIUM_IMPORT','BROWSER_PLAN','BROWSER_BINARY','BROWSER_SCRIPT_SYNTAX','BROWSER_PERMISSION','BROWSER_FILE_MISSING','BROWSER_KILLED']);
+    const allowedBrowserFailures=new Set(['NO_PLAN','CAPACITY','GITHUB_QA_NOT_CONFIGURED','GITHUB_STATIC_ONLY','GITHUB_PAYLOAD_LIMIT','GITHUB_DISPATCH_AUTH','GITHUB_DISPATCH_NOT_FOUND','GITHUB_DISPATCH_FAILED','GITHUB_QA_TIMEOUT','GITHUB_INVALID_EVIDENCE','GITHUB_BROWSER_LAUNCH','CREATE','BROWSER_TOOLCHAIN','TOOLCHAIN_DIRECTORY','TOOLCHAIN_MANIFEST','TOOLCHAIN_INSTALL','TOOLCHAIN_VERSION','TOOLCHAIN_NETWORK','TOOLCHAIN_PERMISSION','TOOLCHAIN_STORAGE','TOOLCHAIN_FILES','RUNNER_FILES','DENY_EGRESS','UPLOAD','OS_ISOLATION','APPLICATION_START','READINESS','BROWSER_EXECUTION','BROWSER_LAUNCH','BROWSER_ASSERTIONS','BROWSER_IMPORT','PLAYWRIGHT_IMPORT','CHROMIUM_IMPORT','BROWSER_PLAN','BROWSER_BINARY','BROWSER_SCRIPT_SYNTAX','BROWSER_PERMISSION','BROWSER_FILE_MISSING','BROWSER_KILLED']);
     const browserFailureCode=browserPass?null:!unitPass?'UNIT_GATE_NOT_PASSED':!hasUi?'NO_UI':allowedBrowserFailures.has(b?.failureCode)?b.failureCode:'NO_VERIFIED_BROWSER_EVIDENCE';
     emit('BROWSER_RESULT',browserPass?`PASSED: ${evidence.length}/${plan.length} cases verified`:`${browserFailureCode}: ${evidence.length}/${plan.length} cases verified`);
     const qaReport={passed:unitPass&&(!hasUi||browserPass),unit,browser,integration:{status:S.SKIPPED,executed:0,passed:0,failed:0},bugs:[]};
