@@ -46,3 +46,11 @@ test('development and QA gateways share configured new provider, never default t
   assert.equal((await gateway.generate({...options,role:'QA'})).provider,'cloudflare');
   assert.equal(router.getRoutingStatus().cloudflare.configured,true);
 });
+
+test('Cloudflare accepts a single complete JSON fence but rejects incomplete and extra prose',async()=>{
+  const make=content=>new CloudflareFreeClient({apiKey:'test',accountId:id,freePlanVerified:true,fetchImpl:async()=>ok({...chat,choices:[{finish_reason:'stop',message:{content}}]})});
+  const fenced='\x60\x60\x60json\n{"ok":true}\n\x60\x60\x60';
+  assert.equal((await make(fenced).generate(options)).text,'{"ok":true}');
+  await assert.rejects(make('Here is JSON:\n'+fenced).generate(options),/invalid JSON response/);
+  await assert.rejects(make('\x60\x60\x60json\n{"ok":\n\x60\x60\x60').generate(options),/invalid JSON response/);
+});
