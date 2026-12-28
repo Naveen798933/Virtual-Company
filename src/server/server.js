@@ -1711,6 +1711,22 @@ export class VirtualHouseServer {
         res.end(JSON.stringify(result));return;
       }
 
+      // Bounded recovery of the already-generated note release canary, no regeneration.
+      if (pathname.match(/^\/api\/projects\/([^/]+)\/recover-note-canary$/) && method === 'POST') {
+        const projectId=pathname.split('/')[3];
+        if(!this.authEnabled){res.writeHead(403);res.end();return;}
+        if(!(await this.authMiddleware.requireProjectAccess(req,res,projectId,Permissions.PROJECT_UPDATE))||!(await this.authMiddleware.requireProjectAccess(req,res,projectId,Permissions.SANDBOX_RUN)))return;
+        const tenantId=req.user.tenantId;
+        const project=await this.storage.getProject(projectId);
+        await this.ensureProjectWorkspaceRestored(projectId,tenantId);
+        const {recoverNoteCanary}=await import('../qa/noteCanaryRecovery.js');
+        const {runInVercelSandbox}=await import('../sandbox/vercelRunner.js');
+        const {runPreferredBrowserGate}=await import('../qa/githubBrowserGate.js');
+        const {persistAndVerifyProjectArtifacts}=await import('../artifacts/index.js');
+        const result=project?await recoverNoteCanary({orchestrator:this.orchestrator,project,tenantId,nodeRunner:runInVercelSandbox,browserRunner:runPreferredBrowserGate,persist:persistAndVerifyProjectArtifacts}):{passed:false,reason:'Project not found'};
+        res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));return;
+      }
+
       if (pathname.match(/^\/api\/projects\/([^/]+)\/run-tests$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
         if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.SANDBOX_RUN))) return;
