@@ -200,7 +200,8 @@ export class PreviewManager {
 
   async ensureWorkspaceRestored(projectId, tenantId = null) {
     const existingFiles = this.sandbox.listFiles(projectId);
-    if (existingFiles.length > 0) {
+    // A fresh ephemeral workspace can already contain embedded Git metadata.
+    if (existingFiles.some(file => !file.startsWith('.git-meta/'))) {
       return { restored: false, fileCount: existingFiles.length };
     }
     if (typeof this.storage?.listArtifactRecords !== 'function') {

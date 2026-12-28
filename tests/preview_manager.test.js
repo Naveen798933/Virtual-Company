@@ -42,6 +42,36 @@ describe('Live Browser Preview Management & Isolated Runtime Suite', () => {
     if (fs.existsSync(testWorkspaces)) fs.rmSync(testWorkspaces, { recursive: true, force: true });
   });
 
+  test('Restores persisted source and QA evidence when only Git metadata survived restart', async () => {
+    const projectId = 'proj-metadata-recovery';
+    storage.createProject({ id: projectId, name: 'Metadata Recovery', budgetTokens: 10000 });
+    const html = '<!doctype html><h1>Restored app</h1>';
+    const diagnostics = JSON.stringify({ pipelineStages: { STAGE_QA: { testPassed: true, exitCode: 0 } } });
+    for (const [filePath, content] of [['public/index.html', html], ['reports/pipeline-diagnostics.json', diagnostics]]) {
+      storage.saveArtifactRecord({ projectId, filePath, content });
+    }
+    const seed = () => {
+      sandbox.writeFileSafely(projectId, '.git-meta/branches.json', '{}');
+      sandbox.writeFileSafely(projectId, '.git-meta/commits.json', '[]');
+    };
+    seed();
+    const preview = await fetch(serverUrl + '/api/projects/' + projectId + '/preview/');
+    assert.equal(preview.status, 200);
+    assert.match(await preview.text(), /Restored app/);
+    assert.equal(sandbox.readFileSafely(projectId, 'reports/pipeline-diagnostics.json'), diagnostics);
+    fs.rmSync(sandbox.getProjectWorkspace(projectId), { recursive: true, force: true });
+    seed();
+    const files = await fetch(serverUrl + '/api/projects/' + projectId + '/files');
+    assert.equal(files.status, 200);
+    assert.ok((await files.json()).includes('public/index.html'));
+    const evidence = await fetch(serverUrl + '/api/projects/' + projectId + '/diagnostics');
+    assert.equal(evidence.status, 200);
+    assert.deepEqual((await evidence.json()).diagnostics, JSON.parse(diagnostics));
+    sandbox.writeFileSafely(projectId, 'public/index.html', '<h1>Local edit</h1>');
+    await server.ensureProjectWorkspaceRestored(projectId);
+    assert.equal(sandbox.readFileSafely(projectId, 'public/index.html'), '<h1>Local edit</h1>');
+  });
+
   test('1. Detects project runtime correctly for static, node, and custom frameworks', () => {
     const projId = 'proj-detect-test';
     storage.createProject({ id: projId, name: 'Runtime Detect Project', budgetTokens: 100000 });

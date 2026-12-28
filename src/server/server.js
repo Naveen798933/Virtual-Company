@@ -362,7 +362,8 @@ export class VirtualHouseServer {
    */
   async ensureProjectWorkspaceRestored(projectId, tenantId = null, { force = false } = {}) {
     const existingFiles = this.sandbox.listFiles(projectId);
-    if (!force && existingFiles.length > 0) {
+    // Git bookkeeping alone does not establish that source files survived a restart.
+    if (!force && existingFiles.some(file => !file.startsWith('.git-meta/'))) {
       return { restored: false, fileCount: existingFiles.length, files: existingFiles };
     }
     const project = await this.storage.getProject(projectId);
