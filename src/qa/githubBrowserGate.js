@@ -11,7 +11,7 @@ export async function verifyRunnerToken(token,id,{fetchImpl=fetch,now=Date.now()
    if(typeof token!=='string'||token.length>16000||!/^[a-f0-9]{64}$/.test(id))return null;
    const parts=token.split('.');if(parts.length!==3)return null;
    const h=JSON.parse(Buffer.from(parts[0],'base64url')),c=JSON.parse(Buffer.from(parts[1],'base64url'));
-   if(h.alg!=='RS256'||typeof h.kid!=='string'||c.iss!==ISSUER||c.aud!=='synapse-browser-qa:'+id||c.repository!==REPO||String(c.repository_id)!==REPO_ID||c.ref!=='refs/heads/main'||c.workflow_ref!==REPO+'/'+WORKFLOW+'@refs/heads/main'||c.event_name!=='workflow_dispatch'||c.runner_environment!=='github-hosted'||!/^[0-9]+$/.test(String(c.run_id))||!Number.isFinite(c.exp)||c.exp*1000<=now||!Number.isFinite(c.nbf)||c.nbf*1000>now+30000)return null;
+   if(h.alg!=='RS256'||typeof h.kid!=='string'||c.iss!==ISSUER||c.aud!=='synapse-browser-qa:'+id||c.repository!==REPO||String(c.repository_id)!==REPO_ID||c.ref!=='refs/heads/main'||c.workflow_ref!==REPO+'/'+WORKFLOW+'@refs/heads/main'||c.event_name!=='repository_dispatch'||c.runner_environment!=='github-hosted'||!/^[0-9]+$/.test(String(c.run_id))||!Number.isFinite(c.exp)||c.exp*1000<=now||!Number.isFinite(c.nbf)||c.nbf*1000>now+30000)return null;
    if(!keys||keysUntil<now||!keys.some(k=>k.kid===h.kid)){
      const r=await fetchImpl(ISSUER+'/.well-known/jwks',{redirect:'error',signal:AbortSignal.timeout(8000)});
      if(!r.ok)return null;
@@ -51,7 +51,7 @@ export async function runGitHubBrowserGate({executor,projectId,plan,env=process.
  jobs.set(id,job);
  let timer;
  try{
-   const res=await fetchImpl('https://api.github.com/repos/'+REPO+'/actions/workflows/browser-qa.yml/dispatches',{method:'POST',headers:{Authorization:'Bearer '+env.GITHUB_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'Synapse-QA'},body:JSON.stringify({ref:'main',inputs:{job_id:id}}),redirect:'error',signal:AbortSignal.timeout(15000)});
+   const res=await fetchImpl('https://api.github.com/repos/'+REPO+'/dispatches',{method:'POST',headers:{Authorization:'Bearer '+env.GITHUB_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'Synapse-QA'},body:JSON.stringify({event_type:'synapse-browser-qa',client_payload:{job_id:id}}),redirect:'error',signal:AbortSignal.timeout(15000)});
    if(!res.ok)return fail('GITHUB_DISPATCH_'+(res.status===401||res.status===403?'AUTH':res.status===404?'NOT_FOUND':'FAILED'));
    return await Promise.race([completion,new Promise(r=>{timer=setTimeout(()=>r(fail('GITHUB_QA_TIMEOUT')),timeoutMs)})]);
  }catch{return fail('GITHUB_DISPATCH_FAILED');}
