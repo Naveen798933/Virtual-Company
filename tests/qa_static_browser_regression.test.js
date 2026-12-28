@@ -40,3 +40,21 @@ test('browser infrastructure smoke fixed fixture is separate from project releas
  assert.match(block,/browserSmokeNextAt=Date.now\(\)\+120000/);
  assert.doesNotMatch(block,/updateProject|approve|requestDeployment|writeFileSafely/);
 });
+test('toolchain uses explicit shell directory and fails closed before generated code upload',async()=>{
+ const block=source.slice(source.indexOf("    stage='toolchain-directory';"),source.indexOf("    stage='deny-egress';"));
+ const run=new AsyncFunction('sandbox','TOOL','fail','let stage; const originalFail=fail; fail=message=>originalFail(stage,message);'+block+'\nreturn {stage};');
+ const calls=[];
+ const ok=await run({runCommand:async command=>{calls.push(command);return {exitCode:0};}},'/vercel/sandbox/qa-toolchain',(stage,message)=>({stage,message}));
+ assert.equal(ok.stage,'toolchain-files');
+ assert.equal(calls.length,4);
+ assert.match(calls[2].args[1],/cd "\$1"; exec npm install --ignore-scripts/);
+ assert.ok(calls[3].args[1].includes('node_modules/@sparticuz/chromium/package.json'));
+ assert.ok(calls.every(c=>!Object.hasOwn(c,'cwd')));
+ for(const [diagnostic,expected] of [['ETARGET','toolchain-version'],['EAI_AGAIN','toolchain-network'],['EACCES','toolchain-permission'],['ENOSPC','toolchain-storage']]){
+   let count=0;
+   const result=await run({runCommand:async()=>++count===3?{exitCode:1,stderr:async()=>diagnostic+' private details'}:{exitCode:0}},'/vercel/sandbox/qa-toolchain',(stage,message)=>({stage,message}));
+   assert.equal(result.stage,expected);
+   assert.equal(count,3);
+   assert.ok(!JSON.stringify(result).includes('private details'));
+ }
+});
