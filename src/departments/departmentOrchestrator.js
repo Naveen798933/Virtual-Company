@@ -23,6 +23,7 @@ export async function executeDepartmentBuild({orchestrator:o, project, tenantId,
     for(const r of reqLock.explicitRequirements) tracker.markBlocked(r.id,reason);
     await update(status);
     o.ceo.publish(projectId,tenantId,'BLOCKED',reason);
+    console.warn('[department-build] '+projectId+' '+reason);
     publish('coverage.updated',tracker.generateReport());
     publish('PIPELINE_COMPLETE',{status,testsPassed:false,approvalId:null,message:reason});
     return {projectId,tenantId,status,testPassed:false,testsPassed:false,approval:null,coverage:tracker.generateReport(),dag:dag.serialize(),diagnostics};
@@ -45,7 +46,15 @@ export async function executeDepartmentBuild({orchestrator:o, project, tenantId,
   diagnostics.departmentReport=candidate.report || null;
   diagnostics.departmentRepairHistory=candidate.repairHistory || [];
   diagnostics.departmentReleasePackage=candidate.releasePackage || null;
-  if(candidate.status==='PAUSED') return blocked('Free provider or project quota unavailable; no deployment requested.','FAILED');
+  if(candidate.status==='PAUSED') {
+    const raw=candidate.development?.pause?.reason || candidate.reason || 'PROVIDERS_UNAVAILABLE';
+    const code=['BUDGET_EXHAUSTED','QUOTA_EXHAUSTED','PROVIDERS_UNAVAILABLE','NOT_CONFIGURED'].includes(raw)?raw:'PROVIDERS_UNAVAILABLE';
+    const message=String(candidate.development?.pause?.message||'');
+    const http=message.match(/OpenRouter HTTP (\d{3})/i);
+    const providerIssue=http?'HTTP_'+http[1]:/network request failed/i.test(message)?'NETWORK_OR_TIMEOUT':/incomplete response/i.test(message)?'INCOMPLETE_MODEL_RESPONSE':null;
+    diagnostics.departmentPause={code,providerIssue,resumeAfter:candidate.development?.pause?.resumeAfter||null};
+    return blocked('Free provider paused ('+code+(providerIssue?', '+providerIssue:'')+'); no deployment requested.','FAILED');
+  }
   if(candidate.releaseReady!==true || candidate.status!=='READY_FOR_HUMAN_APPROVAL' || candidate.requiresPlatformApproval!==true)
     return blocked('Independent department gates not satisfied: '+candidate.status);
   const verification=candidate.verification;
@@ -124,5 +133,5 @@ export async function executeDepartmentBuild({orchestrator:o, project, tenantId,
   return {projectId,tenantId,status,testPassed:true,testsPassed:true,approval,files:[...names],artifactVerification,
     filesCreated:artifactVerification.files,persistedArtifactCount:artifactVerification.persistedCount,
     previewUrl:'/api/projects/'+projectId+'/preview',exportUrl:'/api/projects/'+projectId+'/export',
-    coverage:tracker.generateReport(),dag:dag.serialize(),diagnostics};
+    totalTokens:candidate.development?.usage?.total??0,coverage:tracker.generateReport(),dag:dag.serialize(),diagnostics};
 }

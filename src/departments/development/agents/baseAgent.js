@@ -21,7 +21,7 @@ export function parseReply(text) {
 }
 
 export class BaseAgent {
-  constructor({ id, ceoRole, name, responsibilities, systemPrompt, routing, owns, maxOutputTokens = 16384 }) {
+  constructor({ id, ceoRole, name, responsibilities, systemPrompt, routing, owns, maxOutputTokens = 8192 }) {
     Object.assign(this, { id, ceoRole, name, responsibilities, systemPrompt, routing, owns, maxOutputTokens });
   }
 

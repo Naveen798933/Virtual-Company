@@ -93,7 +93,7 @@ export class Orchestrator {
     this.departmentCanaryTitle = process.env.SYNAPSE_DEPARTMENT_CANARY_TITLE || '';
     this.departmentCanaryTenant = process.env.SYNAPSE_DEPARTMENT_CANARY_TENANT || '';
     this.departmentPipeline = options.departmentPipeline || runDepartmentPipeline;
-    this.departmentRouter = options.departmentRouter || null;
+    this.departmentRouter = options.departmentRouter || (this.llm instanceof FreeRoleRouter ? this.llm : null);
     this.ceo = options.ceo || new CEOAgent({ llm: this.llm, budgetManager: this.budgetManager, eventBus: this.eventBus });
     this.a2aBus = options.a2aBus || new A2ABus({ storage: this.storage });
     this.squadCoordinator = options.squadCoordinator || new SquadCoordinator({
@@ -709,7 +709,7 @@ export class Orchestrator {
       // CEO uses the immutable requirements to assign tasks before generation.
       const teamRoles = this.synthesizer.selectTeam(reqLock.domain, fullPrompt);
       await this._checkControl(projectId);
-      const departmentRouter=departmentMode?(this.departmentRouter||new FreeRoleRouter()):null;
+      const departmentRouter=departmentMode?(this.departmentRouter ||= new FreeRoleRouter()):null;
       // The optional route uses only OpenRouter free; deterministic requirement locking avoids extra costs.
       let planner=this.ceo;
       if(departmentMode){

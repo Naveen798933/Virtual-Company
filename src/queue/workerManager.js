@@ -283,6 +283,8 @@ export class WorkerManager {
       }
 
       if (!result || ['FAILED', 'CANCELLED', 'TESTS_FAILED'].includes(result.status) || result.testPassed === false || result.testsPassed === false) {
+        const detail=result?.diagnostics?.departmentPause?.code;
+        if(detail && ['BUDGET_EXHAUSTED','QUOTA_EXHAUSTED','PROVIDERS_UNAVAILABLE','NOT_CONFIGURED'].includes(detail)) throw new UnrecoverableError('Independent department paused: '+detail+(result.diagnostics.departmentPause.providerIssue?' / '+result.diagnostics.departmentPause.providerIssue:'')+' (retry after provider recovery; no paid fallback)');
         throw new Error(`Orchestrator build did not succeed (status=${result?.status || 'UNKNOWN'})`);
       }
 
@@ -636,3 +638,4 @@ export class WorkerManager {
     await Promise.all(closePromises);
   }
 }
+
