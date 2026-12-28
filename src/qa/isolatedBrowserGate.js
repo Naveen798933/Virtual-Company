@@ -5,11 +5,10 @@ import { copyWorkspace, runnerOptions, runnerErrorLabel } from '../sandbox/verce
 const TOOL = '/vercel/sandbox/qa-toolchain';
 const APP = '/tmp/synapse-qa-app';
 const URL = 'http://127.0.0.1:3001/';
-const BROWSER_PACKAGES = ['playwright-core@1.66.1','@sparticuz/chromium@158.0.1'];
 export const browserRunnerSource = String.raw`
 import fs from 'node:fs/promises';
 import path from 'node:path';
-let plan=[],runtimeStage='BROWSER_IMPORT';
+let plan=[],runtimeStage='PLAYWRIGHT_IMPORT';
 const origin='http://127.0.0.1:3001/';
 const staticMode=process.argv[2]==='static';
 const root='/vercel/sandbox/workspace/public';
@@ -18,6 +17,7 @@ const failures=[], evidence=[];
 let browser, launched=false;
 try {
   const {chromium:playwright}=await import('playwright-core');
+  runtimeStage='CHROMIUM_IMPORT';
   const {default:chromium}=await import('@sparticuz/chromium');
   runtimeStage='BROWSER_PLAN';
   plan=JSON.parse(await fs.readFile(new URL('./plan.json',import.meta.url),'utf8'));
@@ -97,10 +97,23 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     // Install only pinned trusted browser tooling before any generated code enters the VM.
     sandbox=await create({...runnerOptions(env,[],240_000),networkPolicy:{allow:['registry.npmjs.org']}});
     stage='browser-toolchain';
-    const install=await sandbox.runCommand({cmd:'npm',args:['install','--prefix',TOOL,'--ignore-scripts','--no-audit','--no-fund','--save-exact','--registry=https://registry.npmjs.org',...BROWSER_PACKAGES],timeoutMs:100_000});
+    await sandbox.mkDir('qa-toolchain');
+    // Explicit manifest and working directory make npm's module resolution
+    // independent of the SDK's default command working directory.
+    const dependencies={'playwright-core':'1.66.1','@sparticuz/chromium':'158.0.1'};
+    await sandbox.writeFiles([{path:'qa-toolchain/package.json',content:Buffer.from(JSON.stringify({private:true,type:'module',dependencies}))}]);
+    const install=await sandbox.runCommand({cmd:'npm',args:['install','--ignore-scripts','--no-audit','--no-fund','--registry=https://registry.npmjs.org'],cwd:TOOL,timeoutMs:100_000});
     if(install.exitCode!==0)return fail('Browser toolchain installation failed');
     stage='deny-egress';
     await sandbox.update({networkPolicy:'deny-all'});
+    // Require installed, importable pinned packages before any generated code
+    // is uploaded. No model-generated code executes during this preflight.
+    stage='playwright-import';
+    const pw=await sandbox.runCommand({cmd:'node',args:['--input-type=module','-e',"const p=await import('playwright-core'); if(typeof p.chromium?.launch!=='function')process.exit(1)"],cwd:TOOL,timeoutMs:10000});
+    if(pw.exitCode!==0)return fail('Playwright package import failed');
+    stage='chromium-import';
+    const chrome=await sandbox.runCommand({cmd:'node',args:['--input-type=module','-e',"const p=await import('@sparticuz/chromium'); if(typeof p.default?.executablePath!=='function')process.exit(1)"],cwd:TOOL,timeoutMs:10000});
+    if(chrome.exitCode!==0)return fail('Chromium package import failed');
     // No generated source, credentials or package scripts were present during network provisioning.
     stage='upload';
     const files=copyWorkspace(executor,projectId).filter(f=>/^workspace\/(?:public\/|src\/|package\.json$)/.test(f.path));
@@ -139,7 +152,7 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     }
     const report=JSON.parse(marker.slice('SYNAPSE_BROWSER_RESULT '.length));
     const passed=result.exitCode===0&&report.passed===true;
-    return {...report,passed,failureCode:passed?null:report.browserRuntimeVerified===true?'BROWSER_ASSERTIONS':['BROWSER_IMPORT','BROWSER_PLAN','BROWSER_BINARY','BROWSER_LAUNCH'].includes(report.runtimeStage)?report.runtimeStage:'BROWSER_LAUNCH'};
+    return {...report,passed,failureCode:passed?null:report.browserRuntimeVerified===true?'BROWSER_ASSERTIONS':['BROWSER_IMPORT','PLAYWRIGHT_IMPORT','CHROMIUM_IMPORT','BROWSER_PLAN','BROWSER_BINARY','BROWSER_LAUNCH'].includes(report.runtimeStage)?report.runtimeStage:'BROWSER_LAUNCH'};
   }catch(err){return fail('Isolated browser unavailable at '+runnerErrorLabel(err,stage));}
   finally{if(sandbox)await sandbox.stop().catch(()=>{});activeBrowserGates--;}
 }
