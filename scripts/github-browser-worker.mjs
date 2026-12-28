@@ -4,19 +4,27 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 const payload=JSON.parse(await readFile('/input/payload.json','utf8'));
 const result={browserRuntimeVerified:false,passed:false,cases:[]};
-const origin='http://synapse.invalid';
-const assets=new Map(payload.assets.map(a=>[a.path,Buffer.from(a.content,'base64')]));
+const dynamic=payload.mode==='dynamic';
+const origin=dynamic?'http://127.0.0.1:3001':'http://synapse.invalid';
+const assets=new Map((payload.assets||[]).map(a=>[a.path,Buffer.from(a.content,'base64')]));
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon','.woff2':'font/woff2'};
 let browser;
 try {
   browser=await chromium.launch({headless:true});
   result.browserRuntimeVerified=true;
+  if(dynamic){
+    let ready=false;
+    for(let i=0;i<25;i++){try{if((await fetch(origin,{signal:AbortSignal.timeout(500)})).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,300));}
+    if(!ready){result.failureCode='APPLICATION_START';throw Error('Application did not start');}
+  }
   let clean=true;
   for(const width of [1280,390]){
     const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',acceptDownloads:false});
     await context.route('**/*',async route=>{
       const u=new URL(route.request().url());
-      if(u.origin!==origin||!['GET','HEAD'].includes(route.request().method()))return route.abort();
+      if(u.origin!==origin)return route.abort();
+      if(dynamic)return route.continue();
+      if(!['GET','HEAD'].includes(route.request().method()))return route.abort();
       let key;
       try{key='public'+(u.pathname==='/'?'/index.html':decodeURIComponent(u.pathname));}catch{return route.fulfill({status:400,body:''});}
       const body=assets.get(key);
@@ -25,7 +33,7 @@ try {
     const page=await context.newPage();
     page.setDefaultTimeout(3000);
     page.on('pageerror',()=>{clean=false});
-    page.on('console',m=>{if(m.type()==='error')clean=false});
+    page.on('console',m=>{if(m.type()==='error'&&!m.location().url?.endsWith('/favicon.ico'))clean=false});
     page.on('requestfailed',r=>{if(!r.url().endsWith('/favicon.ico'))clean=false});
     page.on('response',r=>{if(r.status()>=400&&['document','script','stylesheet','image','font'].includes(r.request().resourceType())&&!r.url().endsWith('/favicon.ico'))clean=false});
     const nav=await page.goto(origin,{waitUntil:'load',timeout:10000});
