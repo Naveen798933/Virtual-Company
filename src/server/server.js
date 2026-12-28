@@ -1765,13 +1765,50 @@ export class VirtualHouseServer {
       // ── Full Autonomous Pipeline Run ──────────────────────────────────────
       if (pathname.match(/^\/api\/projects\/([^/]+)\/run-all$/) && method === 'POST') {
         const projectId = pathname.split('/')[3];
-        res.writeHead(202, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'PIPELINE_STARTED', message: 'Full autonomous pipeline initiated. Follow the event stream.' }));
-
-        // Run asynchronously in background
-        this._runFullPipeline(projectId).catch(err => {
-          this.eventBus.publish('PIPELINE_ERROR', { projectId, message: err.message });
-        });
+        if (this.authEnabled && !(await this.authMiddleware.requireProjectAccess(req, res, projectId, Permissions.BUILD_TRIGGER))) return;
+        const project = await this.storage.getProject(projectId);
+        if (!project) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Project not found' }));
+          return;
+        }
+        const tenantId = project.tenant_id || req.user?.tenantId || 'tenant-default';
+        this.pipelineLaunches ||= new Set();
+        if (this.pipelineLaunches.has(projectId) || this.activePipelines.has(projectId)) {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'A build is already active for this project' }));
+          return;
+        }
+        this.pipelineLaunches.add(projectId);
+        try {
+          if (this.asyncEnabled && this.queueManager) {
+            for (const status of ['QUEUED', 'RUNNING']) {
+              const jobs = await this.storage.listGenerationJobs({ projectId, tenantId, queueName: QueueNames.PROJECT_GENERATION, status, limit: 1 });
+              if (jobs.length) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'A build is already queued or running' }));
+                return;
+              }
+            }
+            const result = await this.queueManager.enqueueGeneration({
+              projectId, tenantId, createdBy: req.user?.id || null,
+              title: project.name, description: project.description || '',
+              budgetTokens: project.budget_tokens, budgetUsd: project.budget_usd,
+              maxRetries: 1
+            });
+            res.writeHead(202, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ status: 'QUEUED', jobId: result.job.id, projectId }));
+          } else {
+            const pipeline = this._runFullPipeline(projectId).catch(err => {
+              this.eventBus.publish('PIPELINE_ERROR', { projectId, tenantId, message: err.message });
+            }).finally(() => this.activePipelines.delete(projectId));
+            this.activePipelines.set(projectId, pipeline);
+            res.writeHead(202, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ status: 'PIPELINE_STARTED', projectId }));
+          }
+        } finally {
+          this.pipelineLaunches.delete(projectId);
+        }
         return;
       }
 
