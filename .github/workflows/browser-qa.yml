@@ -34,10 +34,19 @@ jobs:
           else
             node scripts/github-browser-fixture.mjs "$RUNNER_TEMP/synapse-qa/payload.json"
           fi
-          chmod 644 "$RUNNER_TEMP/synapse-qa/payload.json"
+          node scripts/github-browser-prepare.mjs "$RUNNER_TEMP/synapse-qa"
       - name: Real offline Chromium
         run: |
-          timeout 75s docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,size=256m --shm-size=256m --memory=1g --pids-limit=256 -v "$RUNNER_TEMP/synapse-qa/payload.json:/input/payload.json:ro" synapse-browser-qa > "$RUNNER_TEMP/synapse-qa/result.json" 2> "$RUNNER_TEMP/synapse-qa/browser-errors.log"
+          set -eu
+          qa="$RUNNER_TEMP/synapse-qa"
+          entry="$(cat "$qa/entry.txt")"
+          net=none
+          if [ -n "$entry" ]; then
+            case "$entry" in src/server.js|src/server/index.js) ;; *) exit 1 ;; esac
+            docker run --detach --name synapse-qa-app --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,size=64m --tmpfs /app/data:rw,nosuid,size=64m --memory=384m --pids-limit=64 --workdir /app -e PORT=3001 -e HOST=127.0.0.1 -e HOME=/tmp -v "$qa/app:/app:ro" --entrypoint node synapse-browser-qa "$entry" > "$qa/app-id"
+            net=container:synapse-qa-app
+          fi
+          timeout 75s docker run --rm --network "$net" --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,size=256m --shm-size=256m --memory=1g --pids-limit=256 -v "$qa/browser.json:/input/payload.json:ro" synapse-browser-qa > "$qa/result.json" 2> "$qa/browser-errors.log"
       - name: Report sanitized verification
         env:
           QA_JOB_ID: ${{ github.event.client_payload.job_id }}
@@ -49,4 +58,6 @@ jobs:
           fi
       - name: Remove temporary job data
         if: always()
-        run: rm -rf "$RUNNER_TEMP/synapse-qa"
+        run: |
+          docker rm -f synapse-qa-app >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/synapse-qa"
