@@ -16,7 +16,7 @@ test('all new paid-risk and local providers are disabled unless opted in',async(
 test('Cloudflare fixed Workers AI model and bounded response, never third-party paid routing',async()=>{
   const c=new CloudflareFreeClient({apiKey:'test',accountId:id,freePlanVerified:true,fetchImpl:async(url,req)=>{
     assert.equal(url,'https://api.cloudflare.com/client/v4/accounts/'+id+'/ai/v1/chat/completions');
-    const body=JSON.parse(req.body); assert.equal(body.model,'@cf/zai-org/glm-4.7-flash'); assert.equal(body.max_completion_tokens,128);assert.equal(req.redirect,'error');return ok(chat);
+    const body=JSON.parse(req.body); assert.equal(body.model,'@cf/google/gemma-4-26b-a4b-it'); assert.deepEqual(body.chat_template_kwargs,{enable_thinking:false}); assert.deepEqual(body.response_format,{type:'json_object'}); assert.equal(body.store,false); assert.equal(body.max_completion_tokens,128);assert.equal(req.redirect,'error');return ok(chat);
   }});
   const r=await c.generate(options);assert.equal(r.tokensUsed,18);assert.equal(r.costUsd,0);
 });
@@ -53,4 +53,28 @@ test('Cloudflare accepts a single complete JSON fence but rejects incomplete and
   assert.equal((await make(fenced).generate(options)).text,'{"ok":true}');
   await assert.rejects(make('Here is JSON:\n'+fenced).generate(options),/invalid JSON response/);
   await assert.rejects(make('\x60\x60\x60json\n{"ok":\n\x60\x60\x60').generate(options),/invalid JSON response/);
+});
+
+test('Cloudflare routes incomplete primary responses to Qwen with a shared quota',async()=>{
+ let calls=[];
+ const c=new CloudflareFreeClient({apiKey:'test',accountId:id,freePlanVerified:true,fetchImpl:async(url,req)=>{
+   const b=JSON.parse(req.body);calls.push(b.model);return ok(calls.length===1?{...chat,choices:[{finish_reason:'length',message:{content:'{}'}}]}:chat);
+ }});
+ const r=await c.generate(options);
+ assert.deepEqual(calls,['@cf/google/gemma-4-26b-a4b-it','@cf/qwen/qwen3.8-27b']);
+ assert.equal(r.modelUsed,calls[1]);assert.equal(r.fallbackTriggered,true);assert.equal(c.timestamps.length,2);
+});
+test('model-specific network failures cool down the primary without disabling Qwen',async()=>{
+ let calls=[];
+ const c=new CloudflareFreeClient({apiKey:'test',accountId:id,freePlanVerified:true,fetchImpl:async(url,req)=>{
+ const b=JSON.parse(req.body);calls.push(b.model);if(b.model.includes('gemma'))throw Error('timeout');return ok(chat);
+ }});
+ await c.generate(options);await c.generate(options);
+ assert.deepEqual(calls,['@cf/google/gemma-4-26b-a4b-it','@cf/qwen/qwen3.8-27b','@cf/qwen/qwen3.8-27b']);
+});
+test('shared authorization or paid response never triggers a second Cloudflare call',async()=>{
+ for(const response of [{ok:false,status:403},ok({...chat,usage:{...chat.usage,cost:0.01}})]){
+   let calls=0;const c=new CloudflareFreeClient({apiKey:'test',accountId:id,freePlanVerified:true,fetchImpl:async()=>{calls++;return response}});
+   await assert.rejects(c.generate(options),/403|nonzero cost/);assert.equal(calls,1);
+ }
 });
