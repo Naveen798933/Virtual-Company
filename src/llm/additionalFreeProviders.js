@@ -8,7 +8,14 @@ const jsonRequested = p => p.responseMimeType === 'application/json' || !!p.resp
 const messages = p => [{role:'system',content:(p.systemPrompt||'')+(jsonRequested(p)?'\nReturn only a valid JSON object.':'' )},{role:'user',content:p.userMessage||''}];
 function result(provider, model, text, usage, p, start) {
   if (typeof text !== 'string' || !text.trim()) throw Error(provider+' incomplete response');
-  if (jsonRequested(p)) JSON.parse(text);
+  if (jsonRequested(p)) {
+    // Some models wrap otherwise complete JSON in a single Markdown fence.
+    // Only accept the entire response as strict JSON; never salvage partial objects.
+    text = text.trim();
+    const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text);
+    if (fenced) text = fenced[1].trim();
+    try { JSON.parse(text); } catch { throw Error(provider+' invalid JSON response'); }
+  }
   const promptTokens = Number(usage?.prompt_tokens)||0, completionTokens=Number(usage?.completion_tokens)||0;
   return {text,provider,modelUsed:model,tokensUsed:Number(usage?.total_tokens)||promptTokens+completionTokens,promptTokens,completionTokens,costUsd:0,simulated:false,durationMs:Date.now()-start};
 }
