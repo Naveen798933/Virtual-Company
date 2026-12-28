@@ -137,7 +137,14 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
     for(const f of files){let p=path.posix.dirname(f.path);while(p!=='.'){dirs.add(p);p=path.posix.dirname(p);}}
     for(const d of [...dirs].sort((a,b)=>a.split('/').length-b.split('/').length))await sandbox.mkDir(d);
     await sandbox.writeFiles(files);
-    await sandbox.writeFiles([{path:'qa-toolchain/runner.mjs',content:Buffer.from(browserRunnerSource)},{path:'qa-toolchain/plan.json',content:Buffer.from(JSON.stringify(plan))}]);
+    // Write trusted runner and data-only plan into the very directory whose
+    // installed dependencies were verified. No shell interpolation of test data.
+    stage='runner-files';
+    const runner=await sandbox.runCommand({cmd:'node',args:['-e',"const fs=require('node:fs');const dir=process.argv[1];fs.writeFileSync(dir+'/runner.mjs',process.argv[2]);fs.writeFileSync(dir+'/plan.json',process.argv[3]);",TOOL,browserRunnerSource,JSON.stringify(plan)],timeoutMs:10000});
+    if(runner.exitCode!==0)return fail('Browser runner or test plan could not be written');
+    const verified=await sandbox.runCommand({cmd:'sh',args:['-c','test -s "$1/runner.mjs" && test -s "$1/plan.json" && test -s /vercel/sandbox/workspace/public/index.html','sh',TOOL],timeoutMs:10000});
+    if(verified.exitCode!==0)return fail('Browser runner or generated assets are missing');
+
     const dynamic=files.some(f=>f.path==='workspace/src/server.js');
     if(dynamic){
       stage='os-isolation';
@@ -153,12 +160,13 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
       if(ready.exitCode!==0)return fail('Generated application did not start');
     }
     stage='browser-execution';
-    const result=await sandbox.runCommand({cmd:'node',args:[TOOL+'/runner.mjs',dynamic?'dynamic':'static'],timeoutMs:70_000});
+    const result=await sandbox.runCommand({cmd:'sh',args:['-c','cd "$1" && exec node ./runner.mjs "$2"','sh',TOOL,dynamic?'dynamic':'static'],timeoutMs:70_000});
     const stdout=String(await result.stdout());
     const marker=stdout.split('\n').findLast(l=>l.startsWith('SYNAPSE_BROWSER_RESULT '));
     if(!marker){
       const stderr=String(await result.stderr());
-      if(/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find package/i.test(stderr))stage='browser-import';
+      if(/Cannot find module[^\n]*runner\.mjs/i.test(stderr))stage='runner-files';
+      else if(/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find package/i.test(stderr))stage='browser-import';
       else if(/SyntaxError/i.test(stderr))stage='browser-script-syntax';
       else if(/EACCES|Permission denied/i.test(stderr))stage='browser-permission';
       else if(/ENOENT|No such file/i.test(stderr))stage='browser-file-missing';
