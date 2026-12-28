@@ -33,3 +33,21 @@ test('runner-only requirement exact unit test path enforced, not forced into bro
  await assert.rejects(execute(async()=>({...good,files:[{...good.files[0],path:'tests/other.test.js'}]}),{requirements,maxAttempts:1}),/required tests\/api/);
  assert.deepEqual(await execute(async()=>good,{requirements,maxAttempts:1}),good);
 });
+
+test('repair context includes immutable frozen tests and plans, bounded without partial test source',async()=>{
+ const {qaRepairContext}=await import('../src/departments/qaDraft.js');
+ const original=structuredClone(good);
+ const context=qaRepairContext(good);
+ assert.deepEqual(context.files,good.files);assert.deepEqual(context.browserTests,good.browserTests);
+ context.files[0].content='changed';context.browserTests[0].steps[0].value='changed';
+ assert.deepEqual(good,original);
+ const short=qaRepairContext(good,10);
+ assert.equal(short.omittedFiles,1);assert.equal(short.omittedCases,1);assert.deepEqual(short.files,[]);
+});
+
+test('unit failure label reports only known classification, never raw output',async()=>{
+ const {unitFailureLabel}=await import('../src/departments/qaDraft.js');
+ assert.equal(unitFailureLabel({stdout:'SyntaxError: module does not provide an export named secret'}),'EXPORT_MISMATCH');
+ assert.equal(unitFailureLabel({stdout:'ReferenceError: protectedValue'}),'REFERENCE_ERROR');
+ assert.equal(unitFailureLabel({stderr:'token=private'}),'TEST_FAILURE');
+});
