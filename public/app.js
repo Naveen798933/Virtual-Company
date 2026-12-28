@@ -3397,15 +3397,21 @@
 
   window.resolveApproval = async (approvalId, decision) => {
     try {
-      const res = await fetch(`/api/approvals/${approvalId}/decide`, {
+      if (!approvalId || approvalId === 'undefined') throw new Error('Missing approval ID. Refresh and select the approval again.');
+      const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision, reviewer: 'Chief Architect' })
       });
-      const resolved = await res.json();
-      showCanvasToast(`Approval ${decision}D: ${resolved.action_type}`);
+      const resolved = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(resolved?.error || `Approval request failed (HTTP ${res.status}).`);
+      const expectedStatus = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+      if (!resolved?.action_type || resolved.status !== expectedStatus) {
+        throw new Error('The server did not confirm the requested approval decision.');
+      }
+      showCanvasToast(`Approval ${resolved.status}: ${resolved.action_type}`);
       sound.playChime();
-      fetchStatus();
+      await fetchStatus();
       renderApprovals();
     } catch (err) {
       alert('Approval resolution failed: ' + err.message);
