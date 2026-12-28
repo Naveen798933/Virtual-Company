@@ -1,3 +1,4 @@
+import { dynamicBrowserFixture } from './browserInfrastructureFixture.js';
 import { Sandbox } from '@vercel/sandbox';
 import path from 'node:path';
 import { copyWorkspace, runnerOptions, runnerErrorLabel } from '../sandbox/vercelRunner.js';
@@ -182,14 +183,15 @@ export async function runIsolatedBrowserGate({executor,projectId,plan,create=opt
 
 // Fixed, non-AI fixture: checks infrastructure only, never app release evidence.
 export async function runBrowserInfrastructureSmoke(options={}) {
-  const assets={
+  let assets={
     'public/index.html':'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Browser check</title></head><body><label for="name">Name</label><input id="name"><button id="go">Add</button><p id="result"></p><script type="module" src="./app.js"></script></body></html>',
     'public/app.js':"import {clean} from './logic.js';document.querySelector('#go').onclick=()=>{document.querySelector('#result').textContent=clean(document.querySelector('#name').value);};",
     'public/logic.js':'export const clean=value=>value.trim();'
   };
   const executor={listFiles:()=>Object.keys(assets),readFileSafely:(_,name)=>{if(!Object.hasOwn(assets,name))throw Error('Unknown smoke asset');return assets[name];}};
-  const plan=[{requirementId:'INFRASTRUCTURE_ONLY',name:'Load module and verify input interaction',steps:[{action:'fill',selector:'#name',value:' Browser smoke '},{action:'click',selector:'#go'},{action:'assertText',selector:'#result',value:'Browser smoke'}]}];
-  const {runner=runIsolatedBrowserGate,...rest}=options;
+  let plan=[{requirementId:'INFRASTRUCTURE_ONLY',name:'Load module and verify input interaction',steps:[{action:'fill',selector:'#name',value:' Browser smoke '},{action:'click',selector:'#go'},{action:'assertText',selector:'#result',value:'Browser smoke'}]}];
+  const {runner=runIsolatedBrowserGate,dynamic=true,...rest}=options;
+  if(dynamic){const fixture=dynamicBrowserFixture();assets=fixture.files;plan=fixture.plan;}
   const result=await runner({executor,projectId:'browser-infrastructure-smoke',plan,...rest});
   return {passed:result.passed===true,browserRuntimeVerified:result.browserRuntimeVerified===true,cases:result.evidence?.length||0,failureCode:result.failureCode||null,scope:'INFRASTRUCTURE_ONLY'};
 }
