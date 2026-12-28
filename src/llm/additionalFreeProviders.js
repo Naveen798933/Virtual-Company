@@ -54,14 +54,16 @@ export class CloudflareFreeClient extends QuotaClient {
     if(!this.apiKey)throw Error('Cloudflare free plan not configured');
     // Workers Free enforces the account-wide neuron limit. Never select gateway or third-party models.
     const errors=[];
-    for(const model of CF_MODELS){
+    const preferred=CF_MODELS.includes(p.preferredCloudflareModel)?p.preferredCloudflareModel:CF_MODELS[0];
+    const order=[preferred,...CF_MODELS.filter(model=>model!==preferred)];
+    for(const model of order){
       if((this.modelCooldowns.get(model)||0)>Date.now())continue;
       try{
         const answer=await this.chat('https://api.cloudflare.com/client/v4/accounts/'+this.accountId+'/ai/v1/chat/completions',this.apiKey,model,p,{
           chat_template_kwargs:{enable_thinking:false},store:false,
           ...(jsonRequested(p)?{response_format:{type:'json_object'}}:{})
         });
-        return {...answer,fallbackTriggered:model!==CF_MODELS[0]};
+        return {...answer,fallbackTriggered:model!==preferred};
       }catch(err){
         // Account quota/auth/cost failures affect every model. Never spend another call.
         if(/quota|HTTP (?:400|401|402|403|429)|not configured|nonzero cost/i.test(err.message))throw err;
