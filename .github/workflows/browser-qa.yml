@@ -1,0 +1,55 @@
+name: Isolated Browser QA
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/github-browser*'
+      - '.github/workflows/browser-qa.yml'
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Opaque Synapse browser job ID (empty runs public fixture)
+        required: false
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: synapse-browser-qa
+  cancel-in-progress: false
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build official Playwright image
+        run: docker build -f scripts/github-browser.Dockerfile -t synapse-browser-qa .
+      - name: Prepare fixture or retrieve private job
+        env:
+          QA_JOB_ID: ${{ inputs.job_id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/synapse-qa"
+          if [ -n "$QA_JOB_ID" ]; then
+            node scripts/github-browser-bridge.mjs get "$RUNNER_TEMP/synapse-qa/payload.json"
+          else
+            node scripts/github-browser-fixture.mjs "$RUNNER_TEMP/synapse-qa/payload.json"
+          fi
+          chmod 644 "$RUNNER_TEMP/synapse-qa/payload.json"
+      - name: Real offline Chromium
+        run: |
+          timeout 75s docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,size=256m --shm-size=256m --memory=1g --pids-limit=256 -v "$RUNNER_TEMP/synapse-qa/payload.json:/input/payload.json:ro" synapse-browser-qa > "$RUNNER_TEMP/synapse-qa/result.json" 2> "$RUNNER_TEMP/synapse-qa/browser-errors.log"
+      - name: Report sanitized verification
+        env:
+          QA_JOB_ID: ${{ inputs.job_id }}
+        run: |
+          if [ -n "$QA_JOB_ID" ]; then
+            node scripts/github-browser-bridge.mjs post "$RUNNER_TEMP/synapse-qa/result.json"
+          else
+            node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1])); if(!r.passed||!r.browserRuntimeVerified||r.cases.length!==1||r.cases[0]!==true)process.exit(1); console.log("Real Chromium fixture passed")' "$RUNNER_TEMP/synapse-qa/result.json"
+          fi
+      - name: Remove temporary job data
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/synapse-qa"
