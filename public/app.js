@@ -2084,12 +2084,7 @@
         loadFileContent(pId, fileToLoad);
       }
 
-      // Git log
-      const gitRes = await fetch(`/api/projects/${pId}/git/log`);
-      const commits = await gitRes.json();
-      state.gitLog = commits;
-      renderGitTimeline(commits);
-
+      // Preview and verification must not depend on the optional Git timeline.
       if (state.activeProject?.id !== pId) return;
       if (state.activeView === 'build') {
         if (previewLease && previewLease.projectId !== pId) resetProjectPreview(pId);
@@ -2100,6 +2095,37 @@
         refreshQAEvidence(pId);
       }
     } catch (_) {}
+
+    // Commit history has its own failure boundary.
+    try {
+      const gitRes = await fetch(`/api/projects/${pId}/git/log`);
+      if (!gitRes.ok || state.activeProject?.id !== pId) return;
+      const commits = await gitRes.json();
+      if (state.activeProject?.id !== pId) return;
+      state.gitLog = Array.isArray(commits) ? commits : [];
+      renderGitTimeline(state.gitLog);
+    } catch (_) {}
+  }
+
+  function renderGitTimeline(commits) {
+    const timeline = document.getElementById('build-git-timeline');
+    if (!timeline) return;
+    timeline.replaceChildren();
+    if (!Array.isArray(commits) || commits.length === 0) {
+      timeline.textContent = 'No commits recorded yet.';
+      return;
+    }
+    for (const commit of commits) {
+      const item = document.createElement('div');
+      item.className = 'git-commit';
+      const message = document.createElement('strong');
+      message.textContent = String(commit.message || 'Commit');
+      const details = document.createElement('div');
+      const parts = [commit.hash, commit.author, commit.timestamp].filter(Boolean);
+      details.textContent = parts.join(' · ');
+      item.append(message, details);
+      timeline.append(item);
+    }
   }
 
   function renderFileExplorerTree(files, activeFilename) {
